@@ -38,21 +38,28 @@ jobs:
         working-directory: ${{ env.FLUTTER_APP_DIR }}
         run: flutter create --platforms=android,web --project-name digital_product_ai_studio .
 
+      - name: Configure Android network access
+        working-directory: ${{ env.FLUTTER_APP_DIR }}
+        shell: bash
+        run: |
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          p = Path("android/app/src/main/AndroidManifest.xml")
+          s = p.read_text()
+          if "android.permission.INTERNET" not in s:
+              s = s.replace("<application", '<uses-permission android:name="android.permission.INTERNET" />\n    <application', 1)
+          if "android:usesCleartextTraffic" not in s:
+              s = s.replace("<application", '<application android:usesCleartextTraffic="true"', 1)
+          p.write_text(s)
+          PYTHON
+
       - name: Resolve Flutter dependencies
         working-directory: ${{ env.FLUTTER_APP_DIR }}
         run: flutter pub get
 
       - name: Build release APK
         working-directory: ${{ env.FLUTTER_APP_DIR }}
-        env:
-          STUDIO_API_BASE_URL: ${{ vars.STUDIO_API_BASE_URL }}
-        shell: bash
-        run: |
-          if [[ -n "$STUDIO_API_BASE_URL" ]]; then
-            flutter build apk --release --dart-define=API_BASE_URL="$STUDIO_API_BASE_URL"
-          else
-            flutter build apk --release
-          fi
+        run: flutter build apk --release --dart-define=API_BASE_URL=http://127.0.0.1:8000
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

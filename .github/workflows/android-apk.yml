@@ -1,0 +1,63 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths:
+      - 'flutter_app/**'
+      - '.github/workflows/android-apk.yml'
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_APP_DIR: flutter_app
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+          cache-dependency-path: flutter_app/pubspec.lock
+
+      - name: Generate missing Android and Web platform folders
+        working-directory: ${{ env.FLUTTER_APP_DIR }}
+        run: flutter create --platforms=android,web --project-name digital_product_ai_studio .
+
+      - name: Resolve Flutter dependencies
+        working-directory: ${{ env.FLUTTER_APP_DIR }}
+        run: flutter pub get
+
+      - name: Build release APK
+        working-directory: ${{ env.FLUTTER_APP_DIR }}
+        env:
+          STUDIO_API_BASE_URL: ${{ vars.STUDIO_API_BASE_URL }}
+        shell: bash
+        run: |
+          if [[ -n "$STUDIO_API_BASE_URL" ]]; then
+            flutter build apk --release --dart-define=API_BASE_URL="$STUDIO_API_BASE_URL"
+          else
+            flutter build apk --release
+          fi
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Digital-Product-AI-Studio-Android-APK
+          path: flutter_app/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 14

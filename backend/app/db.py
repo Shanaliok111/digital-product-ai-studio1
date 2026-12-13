@@ -39,4 +39,18 @@ def connect():
 
 def init_db():
     with connect() as con:
-        con.executescript(SCHEMA)
+        con.executescript(SCHEMA + PLATFORM_SCHEMA)
+
+
+PLATFORM_SCHEMA = '''
+CREATE TABLE IF NOT EXISTS project_platforms (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+ platform TEXT NOT NULL,
+ selected INTEGER NOT NULL DEFAULT 0,
+ status TEXT NOT NULL DEFAULT 'not_selected',
+ approved_at TEXT NOT NULL DEFAULT '',
+ updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE(project_id, platform)
+);
+'''

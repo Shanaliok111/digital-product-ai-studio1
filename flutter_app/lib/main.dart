@@ -77,6 +77,102 @@ class _ProjectPageState extends State<ProjectPage>{ Map<String,dynamic>? project
     if(status=='awaiting_approval') ...[const Divider(height:32),const Text('3. Review and approve',style:TextStyle(fontSize:18,fontWeight:FontWeight.bold)),Text(project!['brief']??''),FilledButton(onPressed:()=>action(()=>post('approval',{'approved':true})),child:const Text('Approve product brief')),TextButton(onPressed:()=>action(()=>post('approval',{'approved':false})),child:const Text('Decline and return to research'))],
     if(status=='approved') ...[const Divider(height:32),const Text('4. Create product draft',style:TextStyle(fontSize:18,fontWeight:FontWeight.bold)),const Text('Requires your own OpenAI API key configured on the backend. Evidence must be saved first.'),FilledButton(onPressed:()=>action(()=>post('generate-draft',{})),child:const Text('Generate AI draft'))],
     if(status=='draft_ready'||status=='exported') ...[const Divider(height:32),const Text('Product draft',style:TextStyle(fontSize:18,fontWeight:FontWeight.bold)),SelectableText(project!['draft']??''),FilledButton(onPressed:()=>action(()async{final base=Uri.parse('${AppConfig.apiBaseUrl}/projects/${widget.id}/export/pdf?size=letter');final r=await http.get(base);if(r.statusCode>=300)throw Exception(r.body);final data=jsonDecode(r.body);final download=Uri.parse('${AppConfig.apiBaseUrl}${data['download_url']}');if(!await launchUrl(download,mode:LaunchMode.externalApplication))throw Exception('Could not open PDF download link');}),child:const Text('Export & download PDF (US Letter)'))],
+    PlatformUploadSection(projectId: widget.id),
     const SizedBox(height:30),
   ]));}
+}
+
+
+class PlatformUploadSection extends StatefulWidget {
+  final int projectId;
+  const PlatformUploadSection({super.key, required this.projectId});
+  @override
+  State<PlatformUploadSection> createState() => _PlatformUploadSectionState();
+}
+
+class _PlatformUploadSectionState extends State<PlatformUploadSection> {
+  static const names = ['Etsy','Gumroad','Shopify','Amazon KDP','Payhip'];
+  final selected = <String>{};
+  Map<String,String> statuses = {};
+  bool loading = true, busy = false;
+
+  String get base => '${AppConfig.apiBaseUrl}/projects/${widget.projectId}';
+
+  @override
+  void initState() { super.initState(); load(); }
+
+  Future<void> load() async {
+    try {
+      final r = await http.get(Uri.parse('$base/platforms'));
+      if (r.statusCode >= 300) throw Exception(r.body);
+      final data = jsonDecode(r.body);
+      final items = data['platforms'] as List;
+      selected
+        ..clear()
+        ..addAll(items.where((x)=>x['selected']==true).map<String>((x)=>x['platform']));
+      statuses = {for(final x in items) x['platform'] as String: x['status'] as String};
+    } catch(e) {
+      if(mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('$e')));
+    }
+    if(mounted) setState(()=>loading=false);
+  }
+
+  Future<void> save() async {
+    if(selected.isEmpty) throw Exception('Select at least one platform');
+    final r = await http.post(Uri.parse('$base/platform-selection'),
+      headers:{'Content-Type':'application/json'},
+      body:jsonEncode({'platforms':names.where(selected.contains).toList()}));
+    if(r.statusCode>=300) throw Exception(r.body);
+    await load();
+  }
+
+  Future<void> approve() async {
+    await save();
+    final r = await http.post(Uri.parse('$base/platform-upload-approval'),
+      headers:{'Content-Type':'application/json'},
+      body:jsonEncode({'approved':true}));
+    if(r.statusCode>=300) throw Exception(r.body);
+    final data=jsonDecode(r.body);
+    if(mounted) showDialog(context:context,builder:(c)=>AlertDialog(
+      title:const Text('Approval recorded'),
+      content:Text(data['message']),
+      actions:[TextButton(onPressed:()=>Navigator.pop(c),child:const Text('OK'))]));
+    await load();
+  }
+
+  Future<void> run(Future<void> Function() fn) async {
+    setState(()=>busy=true);
+    try { await fn(); }
+    catch(e) { if(mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('$e'))); }
+    finally { if(mounted) setState(()=>busy=false); }
+  }
+
+  @override
+  Widget build(BuildContext context) => Card(
+    margin:const EdgeInsets.only(top:24),
+    child:Padding(padding:const EdgeInsets.all(16),child:Column(
+      crossAxisAlignment:CrossAxisAlignment.start,children:[
+        const Text('5. Auto Multi-Platform Upload',
+          style:TextStyle(fontSize:19,fontWeight:FontWeight.bold)),
+        const Text('Select one or more platforms. Green ticks show your selection.'),
+        if(loading) const Center(child:CircularProgressIndicator()),
+        ...names.map((n)=>CheckboxListTile(
+          contentPadding:EdgeInsets.zero, activeColor:Colors.green,
+          value:selected.contains(n), title:Text(n),
+          subtitle:Text('Status: ${statuses[n] ?? "Not selected"}'),
+          onChanged:loading||busy?null:(v)=>setState(() {
+            if(v==true) selected.add(n); else selected.remove(n);
+          }))),
+        Text('${selected.length} of 5 selected'),
+        OutlinedButton(
+          onPressed:loading||busy||selected.isEmpty?null:()=>run(save),
+          child:const Text('Save selected platforms')),
+        FilledButton.icon(
+          onPressed:loading||busy||selected.isEmpty?null:()=>run(approve),
+          icon:const Icon(Icons.verified_user),
+          label:const Text('Approve selected upload request')),
+        const Text(
+          'Actual uploads require official marketplace API access and account authorization. This version records selection and approval only; it does not pretend to upload.',
+          style:TextStyle(fontSize:12))
+      ])));
 }

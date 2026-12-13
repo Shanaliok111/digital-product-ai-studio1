@@ -23,3 +23,5 @@ android/local.properties
 .vscode/
 .DS_Store
 Thumbs.db
+backend/exports/
+*.log

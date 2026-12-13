@@ -1,0 +1,351 @@
+import os
+import json
+import uuid
+import re
+from pathlib import Path
+from datetime import datetime, timezone
+
+from dotenv import load_dotenv
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+from openai import OpenAI
+
+from reportlab.lib.pagesizes import letter
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib import colors
+from reportlab.lib.units import inch
+from reportlab.platypus import (
+    SimpleDocTemplate, Paragraph, Spacer, PageBreak
+)
+from xml.sax.saxutils import escape
+
+BASE = Path(__file__).resolve().parents[1]
+EXPORTS = BASE / "exports"
+EXPORTS.mkdir(exist_ok=True)
+
+load_dotenv(BASE / ".env")
+
+router = APIRouter(prefix="/studio", tags=["AI Studio"])
+
+
+def ai_client():
+    key = os.getenv("OPENAI_API_KEY")
+    if not key:
+        raise HTTPException(503, "OPENAI_API_KEY is not configured")
+    return OpenAI(api_key=key)
+
+
+def ask_ai(prompt, max_tokens=7000):
+    try:
+        response = ai_client().chat.completions.create(
+            model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "You are an expert digital publishing and "
+                        "market research assistant. Return valid JSON "
+                        "only. Never invent verified sales figures, "
+                        "live search volume, or competitor statistics."
+                    )
+                },
+                {"role": "user", "content": prompt}
+            ],
+            response_format={"type": "json_object"},
+            max_tokens=max_tokens,
+            temperature=0.7
+        )
+        return json.loads(response.choices[0].message.content)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(502, f"AI generation failed: {str(exc)[:350]}")
+
+
+class HuntRequest(BaseModel):
+    niche: str = Field(min_length=2, max_length=300)
+    market: str = "USA and UK"
+    audience: str = "All ages"
+    count: int = Field(default=5, ge=1, le=10)
+    budget: str = "Zero budget"
+
+
+class EbookRequest(BaseModel):
+    title: str = Field(min_length=2, max_length=180)
+    topic: str = Field(min_length=5, max_length=1500)
+    audience: str = "General readers"
+    language: str = "English"
+    chapters: int = Field(default=8, ge=3, le=15)
+
+
+@router.get("/health")
+def studio_health():
+    return {
+        "status": "ok",
+        "module": "Digital Product AI Studio",
+        "product_hunter": True,
+        "ebook_creator": True,
+        "pdf_export": True,
+        "ai_configured": bool(os.getenv("OPENAI_API_KEY"))
+    }
+
+
+@router.post("/product-hunt")
+def product_hunt(data: HuntRequest):
+    prompt = f"""
+Research digital product opportunities for:
+Niche: {data.niche}
+Markets: {data.market}
+Audience: {data.audience}
+Number of ideas: {data.count}
+Budget: {data.budget}
+
+Return JSON with:
+market_overview, ideas, research_method, validation_checklist.
+
+Each idea must contain:
+name, product_type, target_customer, customer_problem,
+demand_assessment, competition_assessment, suggested_price_usd,
+differentiation, production_cost_estimate, launch_strategy,
+validation_steps.
+
+Compare USA and UK where relevant.
+Use qualitative estimates, not fabricated statistics.
+Clearly identify assumptions and information requiring live validation.
+Prefer products that can be created with free tools.
+"""
+    result = ask_ai(prompt, 5000)
+    result["market"] = data.market
+    result["generated_at"] = datetime.now(timezone.utc).isoformat()
+    result["research_notice"] = (
+        "AI-generated opportunity analysis, not verified live sales "
+        "or search-volume data. Validate demand and competitor prices "
+        "before investing or publishing."
+    )
+    return result
+
+
+
+
+def build_local_ebook(data):
+    """Free template-based eBook; not AI-generated content."""
+    titles = [
+        "Understanding the Topic",
+        "Planning and Preparation",
+        "Essential Ideas and Resources",
+        "Practical Activities and Examples",
+        "Creative Methods and Approaches",
+        "Common Mistakes and Solutions",
+        "A Step-by-Step Action Plan",
+        "Final Checklist and Next Steps",
+        "Extra Tips and Helpful Ideas",
+        "Putting Your Knowledge into Practice",
+        "Review and Improvement",
+        "Your Personal Action Plan",
+        "Useful Resources",
+        "Frequently Asked Questions",
+        "Conclusion and Future Goals"
+    ]
+
+    chapters = []
+    for i in range(data.chapters):
+        heading = titles[i % len(titles)]
+        content = (
+            f"This chapter explores {heading.lower()} in relation to "
+            f"{data.topic}. It is designed as a practical starting point "
+            f"for {data.audience}.\n\n"
+            f"Begin by defining what you want to achieve. Write down the "
+            f"main goal, the resources available to you, and any limits "
+            f"on your time or budget. Divide the work into smaller tasks "
+            f"that can be completed one at a time.\n\n"
+            f"Next, apply the ideas to your own situation. Compare possible "
+            f"approaches, choose the simplest suitable method, and record "
+            f"what happens. Use real examples from your own experience "
+            f"where possible.\n\n"
+            f"Finally, review your progress. Identify what worked, what "
+            f"needs improvement, and the next practical action. Adapt "
+            f"the steps to your circumstances rather than treating this "
+            f"general guide as professional or verified advice."
+        )
+        chapters.append({
+            "title": f"{i + 1}. {heading}",
+            "content": content
+        })
+
+    return {
+        "title": data.title,
+        "introduction": (
+            f"Welcome to {data.title}. This starter guide covers "
+            f"{data.topic} for {data.audience}. Use it as a framework, "
+            "adapt the activities to your needs, and verify important "
+            "information before making decisions or publishing."
+        ),
+        "chapters": chapters,
+        "conclusion": (
+            "Review the ideas in this guide and select the steps most "
+            "relevant to your goals. Progress comes from applying, "
+            "reviewing, and improving your approach."
+        ),
+        "key_takeaways": [
+            "Set a clear and realistic goal.",
+            "Break large tasks into manageable steps.",
+            "Choose resources that fit your budget.",
+            "Review progress and improve your approach.",
+            "Verify important facts before publishing."
+        ],
+        "disclaimer": "This is a locally generated starter template."
+    }
+
+@router.post("/ebook")
+def create_ebook(data: EbookRequest):
+    prompt = f"""
+Create a useful, original, professionally structured eBook.
+
+Title: {data.title}
+Topic: {data.topic}
+Audience: {data.audience}
+Language: {data.language}
+Chapters: {data.chapters}
+
+Return JSON:
+{{
+ "title": "...",
+ "subtitle": "...",
+ "description": "...",
+ "introduction": "...",
+ "chapters": [
+   {{"heading": "...", "content": "..."}}
+ ],
+ "conclusion": "...",
+ "key_takeaways": ["..."],
+ "disclaimer": "..."
+}}
+
+Create exactly {data.chapters} substantive chapters.
+Use practical explanations and examples.
+Avoid filler, repetition and unsupported claims.
+Make the content original and suitable for a paid digital product.
+"""
+    generation_mode = "ai"
+    try:
+        book = ask_ai(prompt, 12000)
+        if not isinstance(book.get("chapters"), list) or not book["chapters"]:
+            book = build_local_ebook(data)
+            generation_mode = "offline_template"
+    except Exception:
+        book = build_local_ebook(data)
+        generation_mode = "offline_template"
+
+    ebook_id = uuid.uuid4().hex[:12]
+    filename = f"ebook_{ebook_id}.pdf"
+    pdf_path = EXPORTS / filename
+
+    styles = getSampleStyleSheet()
+    styles.add(ParagraphStyle(
+        name="BookTitle", parent=styles["Title"],
+        fontSize=25, leading=32, textColor=colors.HexColor("#14532D"),
+        alignment=1, spaceAfter=22
+    ))
+    styles.add(ParagraphStyle(
+        name="BookHeading", parent=styles["Heading1"],
+        fontSize=17, leading=23, textColor=colors.HexColor("#166534"),
+        spaceBefore=12, spaceAfter=14
+    ))
+    styles.add(ParagraphStyle(
+        name="BookText", parent=styles["BodyText"],
+        fontSize=10.5, leading=16, spaceAfter=10
+    ))
+
+    story = [
+        Spacer(1, 1.3 * inch),
+        Paragraph(escape(str(book.get("title", data.title))), styles["BookTitle"]),
+        Paragraph(escape(str(book.get("subtitle", "")), ), styles["Heading2"]),
+        Spacer(1, 0.4 * inch),
+        Paragraph("DIGITAL EMPIRE", styles["Heading2"]),
+        PageBreak(),
+        Paragraph("Contents", styles["BookHeading"])
+    ]
+
+    for i, chapter in enumerate(book["chapters"], 1):
+        heading = str(chapter.get("heading", f"Chapter {i}"))
+        story.append(Paragraph(
+            f"{i}. {escape(heading)}", styles["BookText"]
+        ))
+
+    story.append(PageBreak())
+    story.append(Paragraph("Introduction", styles["BookHeading"]))
+    story.append(Paragraph(
+        escape(str(book.get("introduction", ""))).replace("\n", "<br/>"),
+        styles["BookText"]
+    ))
+
+    for i, chapter in enumerate(book["chapters"], 1):
+        story.append(PageBreak())
+        story.append(Paragraph(
+            f"Chapter {i}: {escape(str(chapter.get('heading', '')))}",
+            styles["BookHeading"]
+        ))
+        content = str(chapter.get("content", ""))
+        for paragraph in content.split("\n"):
+            if paragraph.strip():
+                story.append(Paragraph(
+                    escape(paragraph), styles["BookText"]
+                ))
+
+    story.append(PageBreak())
+    story.append(Paragraph("Conclusion", styles["BookHeading"]))
+    story.append(Paragraph(
+        escape(str(book.get("conclusion", ""))).replace("\n", "<br/>"),
+        styles["BookText"]
+    ))
+
+    story.append(Spacer(1, 20))
+    story.append(Paragraph("Key Takeaways", styles["BookHeading"]))
+    for item in book.get("key_takeaways", []):
+        story.append(Paragraph(
+            "• " + escape(str(item)), styles["BookText"]
+        ))
+
+    doc = SimpleDocTemplate(
+        str(pdf_path), pagesize=letter,
+        rightMargin=55, leftMargin=55,
+        topMargin=55, bottomMargin=55,
+        title=data.title, author="Digital Empire"
+    )
+    doc.build(story)
+
+    # Save editable structured book content
+    json_path = EXPORTS / f"ebook_{ebook_id}.json"
+    json_path.write_text(
+        json.dumps(book, ensure_ascii=False, indent=2),
+        encoding="utf-8"
+    )
+
+    return {
+        "status": "success",
+        "ebook_id": ebook_id,
+        "title": book.get("title", data.title),
+        "chapters": len(book["chapters"]),
+        "pdf": f"/studio/ebooks/{ebook_id}/download",
+        "content_file": json_path.name,
+        "generation_mode": generation_mode,
+        "approval_required": True,
+        "message": "Review the eBook before publishing."
+    }
+
+
+@router.get("/ebooks/{ebook_id}/download")
+def download_ebook(ebook_id: str):
+    if not re.fullmatch(r"[a-f0-9]{12}", ebook_id):
+        raise HTTPException(400, "Invalid eBook ID")
+
+    path = EXPORTS / f"ebook_{ebook_id}.pdf"
+    if not path.is_file():
+        raise HTTPException(404, "eBook PDF not found")
+
+    return FileResponse(
+        path,
+        media_type="application/pdf",
+        filename=f"Digital_Empire_eBook_{ebook_id}.pdf"
+    )

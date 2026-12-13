@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Digital Empire Studio</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f4;color:#173528;font-family:Arial,sans-serif}
+header{background:#145c3c;color:white;padding:24px 18px}
+header h1{margin:0;font-size:24px}header p{margin:8px 0 0;color:#d7eee0}
+main{max-width:720px;margin:auto;padding:16px}
+.card{background:white;border-radius:16px;padding:18px;margin:14px 0;box-shadow:0 3px 14px #153b2510}
+h2{font-size:19px;margin:0 0 14px;color:#145c3c}
+label{display:block;font-size:14px;font-weight:bold;margin:12px 0 6px}
+input,select{width:100%;padding:13px;border:1px solid #ccd8d0;border-radius:9px;font-size:16px;background:white}
+button{width:100%;padding:14px;border:0;border-radius:10px;background:#17623f;color:white;font-size:16px;font-weight:bold;margin-top:16px}
+button:disabled{opacity:.5}
+#result{white-space:pre-wrap;overflow-wrap:anywhere;background:#10271d;color:#e5f4e9;padding:14px;border-radius:10px;font-size:13px;display:none}
+a{color:#17623f;font-weight:bold}small{color:#607469}
+</style>
+</head>
+<body>
+<header><h1>Digital Empire</h1><p>Digital Product AI Studio</p></header>
+<main>
+<div class="card">
+<h2>AI Product Hunter</h2>
+<form id="hunt">
+<label>Product niche</label><input name="niche" required value="Christmas digital products">
+<label>Market</label><select name="market"><option>USA and UK</option><option>USA</option><option>UK</option></select>
+<label>Target audience</label><input name="audience" value="All ages">
+<label>Number of ideas</label><input name="count" type="number" min="1" max="20" value="5">
+<label>Budget (USD)</label><input name="budget" type="number" min="0" value="0">
+<button id="huntBtn">Find Product Ideas</button>
+</form>
+</div>
+<div class="card">
+<h2>AI eBook Creator</h2>
+<form id="ebook">
+<label>eBook title</label><input name="title" required placeholder="Enter eBook title">
+<label>Topic</label><input name="topic" required placeholder="What should the eBook teach?">
+<label>Target audience</label><input name="audience" value="General readers">
+<label>Language</label><select name="language"><option>English</option><option>Urdu</option><option>Roman Urdu</option></select>
+<label>Chapters</label><input name="chapters" type="number" min="1" max="20" value="8">
+<button id="ebookBtn">Create eBook PDF</button>
+</form>
+<div id="download"></div>
+</div>
+<div class="card">
+<h2>Result</h2><div id="result"></div>
+<small>AI research is not verified live sales data. Validate market demand before publishing.</small>
+</div>
+</main>
+<script>
+const result=document.getElementById('result');
+function show(data){result.style.display='block';result.textContent=JSON.stringify(data,null,2)}
+async function submitForm(id,endpoint,convert){
+ const form=document.getElementById(id),button=form.querySelector('button');
+ button.disabled=true;button.textContent='Please wait...';
+ document.getElementById('download').innerHTML='';
+ try{
+  const values=Object.fromEntries(new FormData(form).entries());
+  const data=convert?convert(values):values;
+  const response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+  const body=await response.json();
+  if(!response.ok)throw new Error(JSON.stringify(body));
+  show(body);
+  if(body.pdf){
+   document.getElementById('download').innerHTML='<p><a target="_blank" href="'+body.pdf+'">Download eBook PDF</a></p>';
+  }
+ }catch(e){show({error:String(e)})}
+ finally{button.disabled=false;button.textContent=id==='hunt'?'Find Product Ideas':'Create eBook PDF'}
+}
+document.getElementById('hunt').addEventListener('submit',e=>{
+ e.preventDefault();submitForm('hunt','/studio/product-hunt',v=>({...v,count:Number(v.count),budget:Number(v.budget)}));
+});
+document.getElementById('ebook').addEventListener('submit',e=>{
+ e.preventDefault();submitForm('ebook','/studio/ebook',v=>({...v,chapters:Number(v.chapters)}));
+});
+</script>
+</body>
+</html>

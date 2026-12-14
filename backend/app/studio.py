@@ -349,3 +349,119 @@ def download_ebook(ebook_id: str):
         media_type="application/pdf",
         filename=f"Digital_Empire_eBook_{ebook_id}.pdf"
     )
+
+
+
+# Guided chat intake. This is rule-based; it does not claim to be AI.
+class ChatGuideRequest(BaseModel):
+    step: str = "start"
+    message: str = Field(min_length=1, max_length=1500)
+    context: dict = Field(default_factory=dict)
+
+
+@router.post("/chat")
+def guided_chat(data: ChatGuideRequest):
+    step = data.step.strip().lower()
+    message = data.message.strip()
+    context = dict(data.context or {})
+
+    if step == "start":
+        return {
+            "reply": "Aap kis digital product ka idea banana chahte hain? Misal: Christmas activity book, ebook, planner ya printable.",
+            "next_step": "idea",
+            "context": context,
+            "ready_for_review": False
+        }
+
+    if step == "idea":
+        context["idea"] = message
+        return {
+            "reply": "Aap kis market ko target karna chahte hain: USA, UK ya dono?",
+            "next_step": "market",
+            "choices": ["USA", "UK", "Both"],
+            "context": context,
+            "ready_for_review": False
+        }
+
+    if step == "market":
+        value = message.lower()
+        if "both" in value or ("usa" in value and "uk" in value):
+            context["market"] = "Both"
+        elif "uk" in value:
+            context["market"] = "UK"
+        else:
+            context["market"] = "USA"
+        return {
+            "reply": "Product ki type kya hogi: ebook, printable, planner, workbook ya bundle?",
+            "next_step": "product_type",
+            "choices": ["ebook", "printable", "planner", "workbook", "bundle"],
+            "context": context,
+            "ready_for_review": False
+        }
+
+    if step == "product_type":
+        value = message.lower()
+        allowed = ["ebook", "printable", "planner", "workbook", "bundle"]
+        selected = next((x for x in allowed if x in value), None)
+        context["product_type"] = selected or "printable"
+        return {
+            "reply": "Is product ko kaun khareedega? Apna target buyer ya audience batayein. Misal: parents, teachers, children ya adults.",
+            "next_step": "audience",
+            "context": context,
+            "ready_for_review": False
+        }
+
+    if step == "audience":
+        context["audience"] = message
+        return {
+            "reply": "Product kis zaban mein banana hai? Misal: English, Urdu ya Roman Urdu.",
+            "next_step": "language",
+            "context": context,
+            "ready_for_review": False
+        }
+
+    if step == "language":
+        context["language"] = message
+        summary = (
+            f"Idea: {context.get('idea', '')}\n"
+            f"Market: {context.get('market', 'USA')}\n"
+            f"Product type: {context.get('product_type', 'printable')}\n"
+            f"Audience: {context.get('audience', '')}\n"
+            f"Output language: {context['language']}"
+        )
+        return {
+            "reply": "Aapki details tayyar hain. Review karein:\n" + summary +
+                     "\n\nApprove karne par project create hoga. Abhi product file generate nahi hogi.",
+            "next_step": "review",
+            "context": context,
+            "ready_for_review": True
+        }
+
+    if step == "review":
+        if message.lower() in ("approve", "approved", "yes", "haan", "han"):
+            return {
+                "reply": "Approval mil gaya. App ab existing project workflow mein project create kar sakti hai.",
+                "approved": True,
+                "project_payload": {
+                    "name": context.get("idea", "New digital product")[:120],
+                    "market": context.get("market", "USA"),
+                    "product_type": context.get("product_type", "printable"),
+                    "audience": context.get("audience", "")
+                },
+                "context": context
+            }
+        if message.lower() in ("cancel", "no", "nahin", "nahi"):
+            return {
+                "reply": "Theek hai. Project create nahi kiya gaya.",
+                "approved": False,
+                "cancelled": True,
+                "context": {}
+            }
+        return {
+            "reply": "Approve ya Cancel select karein.",
+            "next_step": "review",
+            "context": context,
+            "ready_for_review": True
+        }
+
+    raise HTTPException(400, "Unknown chat step")

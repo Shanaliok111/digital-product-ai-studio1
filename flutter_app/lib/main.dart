@@ -39,7 +39,17 @@ class _DashboardPageState extends State<DashboardPage> {
     catch(e){if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('Could not create project: $e')));}
   }
   @override Widget build(BuildContext context)=>Scaffold(
-    appBar:AppBar(title:const Text('Digital Product AI Studio'),actions:[IconButton(onPressed:refresh,icon:const Icon(Icons.refresh))]),
+    appBar:AppBar(title:const Text('Digital Product AI Studio'),actions:[
+      IconButton(
+        tooltip:'Chat with Studio',
+        onPressed:()=>Navigator.push(
+          context,
+          MaterialPageRoute(builder:(_)=>const ChatPage())
+        ).then((_)=>refresh()),
+        icon:const Icon(Icons.chat)
+      ),
+      IconButton(onPressed:refresh,icon:const Icon(Icons.refresh))
+    ]),
     floatingActionButton:FloatingActionButton.extended(onPressed:createProject,icon:const Icon(Icons.add),label:const Text('New research')),
     body:RefreshIndicator(onRefresh:refresh,child:ListView(padding:const EdgeInsets.all(16),children:[
       Card(color:Theme.of(context).colorScheme.primaryContainer,child:const Padding(padding:EdgeInsets.all(18),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('Research. Approve. Create.' ,style:TextStyle(fontSize:21,fontWeight:FontWeight.bold)),SizedBox(height:6),Text('Find product opportunities, review the evidence, approve the brief, then create your downloadable product.')]))),
@@ -51,6 +61,266 @@ class _DashboardPageState extends State<DashboardPage> {
       const SizedBox(height:90),
     ])),
   );
+}
+
+
+class ChatPage extends StatefulWidget {
+  const ChatPage({super.key});
+
+  @override
+  State<ChatPage> createState() => _ChatPageState();
+}
+
+class _ChatPageState extends State<ChatPage> {
+  final controller = TextEditingController();
+  final scrollController = ScrollController();
+
+  final List<Map<String, String>> messages = [];
+  Map<String, dynamic> chatContext = {};
+  List<String> choices = [];
+
+  String step = 'start';
+  bool busy = false;
+  bool readyForReview = false;
+  bool finished = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      sendMessage('start', initial: true);
+    });
+  }
+
+  @override
+  void dispose() {
+    controller.dispose();
+    scrollController.dispose();
+    super.dispose();
+  }
+
+  void addMessage(String text, String sender) {
+    messages.add({'text': text, 'sender': sender});
+  }
+
+  Future<void> sendMessage(String message, {bool initial = false}) async {
+    if (busy || finished) return;
+
+    final text = message.trim();
+    if (!initial && text.isEmpty) return;
+
+    setState(() {
+      busy = true;
+      choices = [];
+      if (!initial) addMessage(text, 'user');
+      controller.clear();
+    });
+
+    try {
+      final response = await http.post(
+        Uri.parse('${AppConfig.apiBaseUrl}/studio/chat'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'step': step,
+          'message': text,
+          'context': chatContext,
+        }),
+      ).timeout(const Duration(seconds: 30));
+
+      if (response.statusCode >= 300) {
+        throw Exception(response.body);
+      }
+
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+
+      chatContext = Map<String, dynamic>.from(
+        data['context'] ?? chatContext,
+      );
+
+      if (data['reply'] != null) {
+        addMessage(data['reply'].toString(), 'assistant');
+      }
+
+      step = data['next_step']?.toString() ?? step;
+      choices = (data['choices'] as List? ?? [])
+          .map((item) => item.toString())
+          .toList();
+
+      readyForReview = data['ready_for_review'] == true;
+
+      if (data['cancelled'] == true) {
+        finished = true;
+        addMessage('Project create nahi hua. Aap jab chahein dobara shuru kar sakte hain.', 'assistant');
+      }
+
+      if (data['approved'] == true) {
+        final payload = Map<String, dynamic>.from(
+          data['project_payload'] ?? {},
+        );
+
+        final createResponse = await http.post(
+          Uri.parse('${AppConfig.apiBaseUrl}/projects'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode(payload),
+        ).timeout(const Duration(seconds: 30));
+
+        if (createResponse.statusCode >= 300) {
+          throw Exception('Project create nahi hua: ${createResponse.body}');
+        }
+
+        finished = true;
+        addMessage(
+          'Project successfully create ho gaya. Ab dashboard par apna project khol kar evidence, brief aur PDF workflow continue karein.',
+          'assistant',
+        );
+      }
+    } catch (e) {
+      addMessage('Error: $e', 'assistant');
+    } finally {
+      if (mounted) {
+        setState(() => busy = false);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (scrollController.hasClients) {
+            scrollController.animateTo(
+              scrollController.position.maxScrollExtent,
+              duration: const Duration(milliseconds: 250),
+              curve: Curves.easeOut,
+            );
+          }
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Digital Studio Chat'),
+      ),
+      body: Column(
+        children: [
+          Expanded(
+            child: ListView.builder(
+              controller: scrollController,
+              padding: const EdgeInsets.all(16),
+              itemCount: messages.length + (busy ? 1 : 0),
+              itemBuilder: (context, index) {
+                if (busy && index == messages.length) {
+                  return const Padding(
+                    padding: EdgeInsets.all(12),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: CircularProgressIndicator(),
+                    ),
+                  );
+                }
+
+                final item = messages[index];
+                final isUser = item['sender'] == 'user';
+
+                return Align(
+                  alignment: isUser
+                      ? Alignment.centerRight
+                      : Alignment.centerLeft,
+                  child: Container(
+                    constraints: const BoxConstraints(maxWidth: 340),
+                    margin: const EdgeInsets.symmetric(vertical: 6),
+                    padding: const EdgeInsets.all(13),
+                    decoration: BoxDecoration(
+                      color: isUser
+                          ? Theme.of(context).colorScheme.primaryContainer
+                          : Theme.of(context).colorScheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Text(item['text'] ?? ''),
+                  ),
+                );
+              },
+            ),
+          ),
+
+          if (choices.isNotEmpty && !busy && !finished)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: choices.map((choice) {
+                  return ActionChip(
+                    label: Text(choice),
+                    onPressed: () => sendMessage(choice),
+                  );
+                }).toList(),
+              ),
+            ),
+
+          if (readyForReview && !busy && !finished)
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: () => sendMessage('approve'),
+                      icon: const Icon(Icons.check),
+                      label: const Text('Approve'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => sendMessage('cancel'),
+                      child: const Text('Cancel'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+          if (!readyForReview && !finished)
+            SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.all(10),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: controller,
+                        enabled: !busy,
+                        onSubmitted: (value) => sendMessage(value),
+                        decoration: const InputDecoration(
+                          hintText: 'Apna jawab likhein...',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    IconButton.filled(
+                      onPressed: busy
+                          ? null
+                          : () => sendMessage(controller.text),
+                      icon: const Icon(Icons.send),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
+          if (finished)
+            SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: FilledButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: const Text('Back to Dashboard'),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 }
 
 class ProjectPage extends StatefulWidget { final int id; const ProjectPage({super.key,required this.id}); @override State<ProjectPage> createState()=>_ProjectPageState(); }

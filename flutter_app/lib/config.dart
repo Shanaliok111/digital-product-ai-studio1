@@ -1,7 +1,7 @@
 class AppConfig {
   static String get apiBaseUrl => const String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: 'https://digital-product-ai-studio1.ethiodeploy.app',
+    defaultValue: 'https://digital-product-ai-studio1.ethiodeploy.xyz',
   );
 
   static const supabaseUrl = String.fromEnvironment(

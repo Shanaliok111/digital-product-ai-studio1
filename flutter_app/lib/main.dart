@@ -1,19 +1,279 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:open_filex/open_filex.dart';
 import 'config.dart';
 
-void main() => runApp(const StudioApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Supabase.initialize(
+    url: AppConfig.supabaseUrl,
+    publishableKey: AppConfig.supabasePublishableKey,
+  );
+  runApp(const StudioApp());
+}
+
+
+Future<Map<String, String>> studioAuthHeaders({bool json = false}) async {
+  final session = Supabase.instance.client.auth.currentSession;
+  if (session == null) {
+    throw Exception('Login required. Please sign in first.');
+  }
+  return {
+    'Authorization': 'Bearer ${session.accessToken}',
+    if (json) 'Content-Type': 'application/json',
+  };
+}
 
 class StudioApp extends StatelessWidget {
   const StudioApp({super.key});
   @override Widget build(BuildContext context) => MaterialApp(
     title: 'Digital Product AI Studio', debugShowCheckedModeBanner: false,
     theme: ThemeData(colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF1E6548)), useMaterial3: true),
-    home: const DashboardPage(),
+    home: const AuthGate(),
   );
 }
+
+
+class AuthGate extends StatefulWidget {
+  const AuthGate({super.key});
+
+  @override
+  State<AuthGate> createState() => _AuthGateState();
+}
+
+class _AuthGateState extends State<AuthGate> {
+  bool _checking = true;
+  bool _checkingOwner = false;
+  bool _allowed = false;
+  String? _error;
+  late final StreamSubscription<AuthState> _authSubscription;
+
+  @override
+  void initState() {
+    super.initState();
+    _authSubscription =
+        Supabase.instance.client.auth.onAuthStateChange.listen((_) {
+      _verifyOwner();
+    });
+    _verifyOwner();
+  }
+
+  Future<void> _verifyOwner() async {
+    final client = Supabase.instance.client;
+    final session = client.auth.currentSession;
+
+    if (session == null) {
+      if (mounted) {
+        setState(() {
+          _checking = false;
+          _allowed = false;
+        });
+      }
+      return;
+    }
+
+    if (_checkingOwner) return;
+    _checkingOwner = true;
+    if (mounted) setState(() => _checking = true);
+
+    try {
+      final response = await http.get(
+        Uri.parse('${AppConfig.apiBaseUrl}/auth/me'),
+        headers: {'Authorization': 'Bearer ${session.accessToken}'},
+      ).timeout(const Duration(seconds: 20));
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        if (data['is_owner'] == true) {
+          if (mounted) {
+            setState(() {
+              _allowed = true;
+              _error = null;
+            });
+          }
+        } else {
+          await client.auth.signOut();
+          if (mounted) {
+            setState(() {
+              _allowed = false;
+              _error = 'This app is private. Owner account only.';
+            });
+          }
+        }
+      } else if (response.statusCode == 401 ||
+          response.statusCode == 403) {
+        await client.auth.signOut();
+        if (mounted) {
+          setState(() {
+            _allowed = false;
+            _error = 'Login expired or owner access was denied.';
+          });
+        }
+      } else {
+        if (mounted) {
+          setState(() {
+            _allowed = false;
+            _error = 'Owner verification failed: ${response.statusCode}';
+          });
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _allowed = false;
+          _error = 'Owner verification could not connect: $e';
+        });
+      }
+    } finally {
+      _checkingOwner = false;
+      if (mounted) setState(() => _checking = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _authSubscription.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_checking) {
+      return const Scaffold(
+        body: Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    if (Supabase.instance.client.auth.currentSession == null) {
+      return LoginPage(error: _error);
+    }
+
+    if (_allowed) return const DashboardPage();
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Digital Empire - Private Access')),
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.lock_outline, size: 52),
+              const SizedBox(height: 16),
+              Text(_error ?? 'Owner access verification required.'),
+              const SizedBox(height: 16),
+              FilledButton(
+                onPressed: _verifyOwner,
+                child: const Text('Retry verification'),
+              ),
+              TextButton(
+                onPressed: () => Supabase.instance.client.auth.signOut(),
+                child: const Text('Sign out'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class LoginPage extends StatefulWidget {
+  const LoginPage({super.key, this.error});
+
+  final String? error;
+
+  @override
+  State<LoginPage> createState() => _LoginPageState();
+}
+
+class _LoginPageState extends State<LoginPage> {
+  bool _busy = false;
+  String? _loginError;
+
+  Future<void> _googleLogin() async {
+    setState(() {
+      _busy = true;
+      _loginError = null;
+    });
+
+    try {
+      await Supabase.instance.client.auth.signInWithOAuth(
+        OAuthProvider.google,
+        redirectTo: AppConfig.authRedirectUrl,
+        authScreenLaunchMode: LaunchMode.externalApplication,
+      );
+    } catch (e) {
+      if (mounted) setState(() => _loginError = e.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final message = _loginError ?? widget.error;
+
+    return Scaffold(
+      body: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Card(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.auto_awesome, size: 56),
+                    const SizedBox(height: 16),
+                    const Text(
+                      'Digital Empire',
+                      style: TextStyle(
+                        fontSize: 25,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    const Text('Digital Product AI Studio'),
+                    const SizedBox(height: 24),
+                    if (message != null) ...[
+                      Text(message, textAlign: TextAlign.center),
+                      const SizedBox(height: 16),
+                    ],
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed: _busy ? null : _googleLogin,
+                        icon: const Icon(Icons.login),
+                        label: Text(
+                          _busy ? 'Connecting...' : 'Continue with Google',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Private access. Only the authorized owner account is allowed.',
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 
 class DashboardPage extends StatefulWidget { const DashboardPage({super.key}); @override State<DashboardPage> createState()=>_DashboardPageState(); }
 class _DashboardPageState extends State<DashboardPage> {
@@ -21,7 +281,7 @@ class _DashboardPageState extends State<DashboardPage> {
   @override void initState(){super.initState(); refresh();}
   Future<void> refresh() async {
     setState(()=>{loading=true,error=null});
-    try { final r=await http.get(Uri.parse('${AppConfig.apiBaseUrl}/projects')).timeout(const Duration(seconds:12)); if(r.statusCode!=200) throw Exception(r.body); projects=jsonDecode(r.body) as List<dynamic>; }
+    try { final r=await http.get(Uri.parse('${AppConfig.apiBaseUrl}/projects'), headers: await studioAuthHeaders()).timeout(const Duration(seconds:12)); if(r.statusCode!=200) throw Exception(r.body); projects=jsonDecode(r.body) as List<dynamic>; }
     catch(e){error='Backend connect nahi ho raha. Server start karein aur API URL check karein. ($e)';}
     if(mounted)setState(()=>loading=false);
   }
@@ -35,7 +295,7 @@ class _DashboardPageState extends State<DashboardPage> {
         DropdownButtonFormField<String>(value:type,decoration:const InputDecoration(labelText:'Product type'),items:['ebook','printable','planner','workbook','bundle'].map((x)=>DropdownMenuItem(value:x,child:Text(x))).toList(),onChanged:(v)=>setD(()=>type=v??'printable')),
       ]))),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Create'))])));
     if(ok!=true||name.text.trim().length<2)return;
-    try { final r=await http.post(Uri.parse('${AppConfig.apiBaseUrl}/projects'),headers:{'Content-Type':'application/json'},body:jsonEncode({'name':name.text.trim(),'market':market,'product_type':type,'audience':audience.text.trim()})); if(r.statusCode>=300)throw Exception(r.body); await refresh(); }
+    try { final r=await http.post(Uri.parse('${AppConfig.apiBaseUrl}/projects'),headers:await studioAuthHeaders(json:true),body:jsonEncode({'name':name.text.trim(),'market':market,'product_type':type,'audience':audience.text.trim()})); if(r.statusCode>=300)throw Exception(r.body); await refresh(); }
     catch(e){if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('Could not create project: $e')));}
   }
   @override Widget build(BuildContext context)=>Scaffold(
@@ -48,9 +308,23 @@ class _DashboardPageState extends State<DashboardPage> {
         ).then((_)=>refresh()),
         icon:const Icon(Icons.chat)
       ),
-      IconButton(onPressed:refresh,icon:const Icon(Icons.refresh))
+      IconButton(onPressed:refresh,icon:const Icon(Icons.refresh)),
+      IconButton(
+        tooltip: 'Sign out',
+        onPressed: () async {
+          await Supabase.instance.client.auth.signOut();
+        },
+        icon: const Icon(Icons.logout),
+      )
     ]),
-    floatingActionButton:FloatingActionButton.extended(onPressed:createProject,icon:const Icon(Icons.add),label:const Text('New research')),
+    floatingActionButton:FloatingActionButton.extended(
+      onPressed: () => Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => const ChatPage()),
+      ).then((_) => refresh()),
+      icon: const Icon(Icons.chat),
+      label: const Text('Start with Chat'),
+    ),
     body:RefreshIndicator(onRefresh:refresh,child:ListView(padding:const EdgeInsets.all(16),children:[
       Card(color:Theme.of(context).colorScheme.primaryContainer,child:const Padding(padding:EdgeInsets.all(18),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('Research. Approve. Create.' ,style:TextStyle(fontSize:21,fontWeight:FontWeight.bold)),SizedBox(height:6),Text('Find product opportunities, review the evidence, approve the brief, then create your downloadable product.')]))),
       const SizedBox(height:16), const Text('Your projects',style:TextStyle(fontSize:18,fontWeight:FontWeight.bold)),
@@ -119,13 +393,13 @@ class _ChatPageState extends State<ChatPage> {
     try {
       final response = await http.post(
         Uri.parse('${AppConfig.apiBaseUrl}/studio/chat'),
-        headers: {'Content-Type': 'application/json'},
+        headers: await studioAuthHeaders(json: true),
         body: jsonEncode({
           'step': step,
           'message': text,
           'context': chatContext,
         }),
-      ).timeout(const Duration(seconds: 30));
+      ).timeout(const Duration(seconds: 180));
 
       if (response.statusCode >= 300) {
         throw Exception(response.body);
@@ -160,7 +434,7 @@ class _ChatPageState extends State<ChatPage> {
 
         final createResponse = await http.post(
           Uri.parse('${AppConfig.apiBaseUrl}/projects'),
-          headers: {'Content-Type': 'application/json'},
+          headers: await studioAuthHeaders(json: true),
           body: jsonEncode(payload),
         ).timeout(const Duration(seconds: 30));
 
@@ -323,126 +597,527 @@ class _ChatPageState extends State<ChatPage> {
   }
 }
 
-class ProjectPage extends StatefulWidget { final int id; const ProjectPage({super.key,required this.id}); @override State<ProjectPage> createState()=>_ProjectPageState(); }
-class _ProjectPageState extends State<ProjectPage>{ Map<String,dynamic>? project; bool loading=true; String? error;
-  final url=TextEditingController(),title=TextEditingController(),notes=TextEditingController(),demand=TextEditingController(),competition=TextEditingController();
-  final problem=TextEditingController(),buyer=TextEditingController(),difference=TextEditingController(),price=TextEditingController();
-  Future<void> load()async{try{final r=await http.get(Uri.parse('${AppConfig.apiBaseUrl}/projects/${widget.id}'));if(r.statusCode!=200)throw Exception(r.body);project=jsonDecode(r.body);}catch(e){error=e.toString();}if(mounted)setState(()=>loading=false);}
-  @override void initState(){super.initState();load();}
-  Future<void> post(String path,Map<String,dynamic> body)async{final r=await http.post(Uri.parse('${AppConfig.apiBaseUrl}/projects/${widget.id}/$path'),headers:{'Content-Type':'application/json'},body:jsonEncode(body));if(r.statusCode>=300)throw Exception(jsonDecode(r.body)['detail']??r.body);await load();}
-  Future<void> action(Future<void> Function() fn)async{try{await fn();if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Saved')));}catch(e){if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(e.toString())));}}
-  @override Widget build(BuildContext context){if(loading)return const Scaffold(body:Center(child:CircularProgressIndicator())); if(project==null)return Scaffold(appBar:AppBar(),body:Center(child:Text(error??'Project unavailable')));final status=project!['status'];return Scaffold(appBar:AppBar(title:Text(project!['name'])),body:ListView(padding:const EdgeInsets.all(16),children:[
-    Chip(label:Text('Status: $status')),
-    const Text('1. Add real research evidence',style:TextStyle(fontSize:18,fontWeight:FontWeight.bold)),
-    const Text('Paste a source URL you checked. Record observed facts; the app does not invent demand or competitor numbers.'),
-    TextField(controller:url,decoration:const InputDecoration(labelText:'Source URL (https://...)')),
-    TextField(controller:title,decoration:const InputDecoration(labelText:'Source title')),
-    TextField(controller:notes,decoration:const InputDecoration(labelText:'What did you observe?',),maxLines:3),
-    TextField(controller:demand,decoration:const InputDecoration(labelText:'Demand signal (observed)')),
-    TextField(controller:competition,decoration:const InputDecoration(labelText:'Competition signal (observed)')),
-    FilledButton(onPressed:()=>action(()=>post('evidence',{'source_url':url.text,'source_title':title.text,'notes':notes.text,'demand_signal':demand.text,'competition_signal':competition.text})),child:const Text('Save evidence')),
-    const Divider(height:32),const Text('2. Product brief',style:TextStyle(fontSize:18,fontWeight:FontWeight.bold)),
-    TextField(controller:problem,decoration:const InputDecoration(labelText:'Buyer problem'),maxLines:2),TextField(controller:buyer,decoration:const InputDecoration(labelText:'Target buyer')),TextField(controller:difference,decoration:const InputDecoration(labelText:'How will this product be different?'),maxLines:2),TextField(controller:price,decoration:const InputDecoration(labelText:'Price hypothesis (optional)')),
-    FilledButton(onPressed:()=>action(()=>post('brief',{'problem':problem.text,'buyer':buyer.text,'differentiation':difference.text,'price_hypothesis':price.text})),child:const Text('Save brief for approval')),
-    if(status=='awaiting_approval') ...[const Divider(height:32),const Text('3. Review and approve',style:TextStyle(fontSize:18,fontWeight:FontWeight.bold)),Text(project!['brief']??''),FilledButton(onPressed:()=>action(()=>post('approval',{'approved':true})),child:const Text('Approve product brief')),TextButton(onPressed:()=>action(()=>post('approval',{'approved':false})),child:const Text('Decline and return to research'))],
-    if(status=='approved') ...[const Divider(height:32),const Text('4. Create product draft',style:TextStyle(fontSize:18,fontWeight:FontWeight.bold)),const Text('Requires your own OpenAI API key configured on the backend. Evidence must be saved first.'),FilledButton(onPressed:()=>action(()=>post('generate-draft',{})),child:const Text('Generate AI draft'))],
-    if(status=='draft_ready'||status=='exported') ...[const Divider(height:32),const Text('Product draft',style:TextStyle(fontSize:18,fontWeight:FontWeight.bold)),SelectableText(project!['draft']??''),FilledButton(onPressed:()=>action(()async{final base=Uri.parse('${AppConfig.apiBaseUrl}/projects/${widget.id}/export/pdf?size=letter');final r=await http.get(base);if(r.statusCode>=300)throw Exception(r.body);final data=jsonDecode(r.body);final download=Uri.parse('${AppConfig.apiBaseUrl}${data['download_url']}');if(!await launchUrl(download,mode:LaunchMode.externalApplication))throw Exception('Could not open PDF download link');}),child:const Text('Export & download PDF (US Letter)'))],
-    PlatformUploadSection(projectId: widget.id),
-    const SizedBox(height:30),
-  ]));}
+
+class ProjectPage extends StatefulWidget {
+  final int id;
+  const ProjectPage({super.key, required this.id});
+  @override
+  State<ProjectPage> createState() => _ProjectPageState();
 }
 
+class _ProjectPageState extends State<ProjectPage> {
+  Map<String, dynamic>? project;
+  final controller = TextEditingController();
+  final scrollController = ScrollController();
+  final List<Map<String, String>> messages = [];
+  final List<String> choices = [];
+  final Set<String> selectedPlatforms = {};
+  Map<String, dynamic> data = {};
+  String step = 'loading';
+  bool loading = true, busy = false, readyForReview = false;
 
-class PlatformUploadSection extends StatefulWidget {
-  final int projectId;
-  const PlatformUploadSection({super.key, required this.projectId});
+  static const platforms = [
+    'Etsy', 'Gumroad', 'Shopify', 'Amazon KDP', 'Payhip'
+  ];
+
+  String get base => '${AppConfig.apiBaseUrl}/projects/${widget.id}';
+
   @override
-  State<PlatformUploadSection> createState() => _PlatformUploadSectionState();
-}
-
-class _PlatformUploadSectionState extends State<PlatformUploadSection> {
-  static const names = ['Etsy','Gumroad','Shopify','Amazon KDP','Payhip'];
-  final selected = <String>{};
-  Map<String,String> statuses = {};
-  bool loading = true, busy = false;
-
-  String get base => '${AppConfig.apiBaseUrl}/projects/${widget.projectId}';
+  void initState() {
+    super.initState();
+    load();
+  }
 
   @override
-  void initState() { super.initState(); load(); }
+  void dispose() {
+    controller.dispose();
+    scrollController.dispose();
+    super.dispose();
+  }
+
+  void say(String text, String sender) {
+    messages.add({'text': text, 'sender': sender});
+  }
 
   Future<void> load() async {
     try {
-      final r = await http.get(Uri.parse('$base/platforms'));
-      if (r.statusCode >= 300) throw Exception(r.body);
-      final data = jsonDecode(r.body);
-      final items = data['platforms'] as List;
-      selected
-        ..clear()
-        ..addAll(items.where((x)=>x['selected']==true).map<String>((x)=>x['platform']));
-      statuses = {for(final x in items) x['platform'] as String: x['status'] as String};
-    } catch(e) {
-      if(mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('$e')));
+      final r = await http.get(Uri.parse(base), headers: await studioAuthHeaders()).timeout(
+        const Duration(seconds: 20),
+      );
+      if (r.statusCode != 200) throw Exception(r.body);
+      project = jsonDecode(r.body) as Map<String, dynamic>;
+      if (mounted) setState(() => loading = false);
+      beginChat();
+    } catch (e) {
+      if (mounted) setState(() {
+        loading = false;
+        say('Project load nahi ho saka: $e', 'assistant');
+      });
     }
-    if(mounted) setState(()=>loading=false);
   }
 
-  Future<void> save() async {
-    if(selected.isEmpty) throw Exception('Select at least one platform');
-    final r = await http.post(Uri.parse('$base/platform-selection'),
-      headers:{'Content-Type':'application/json'},
-      body:jsonEncode({'platforms':names.where(selected.contains).toList()}));
-    if(r.statusCode>=300) throw Exception(r.body);
-    await load();
+  void ask(String text, String next, [List<String> options = const []]) {
+    say(text, 'assistant');
+    step = next;
+    choices
+      ..clear()
+      ..addAll(options);
+    readyForReview = false;
+    if (mounted) setState(() {});
+    scrollToEnd();
   }
 
-  Future<void> approve() async {
-    await save();
-    final r = await http.post(Uri.parse('$base/platform-upload-approval'),
-      headers:{'Content-Type':'application/json'},
-      body:jsonEncode({'approved':true}));
-    if(r.statusCode>=300) throw Exception(r.body);
-    final data=jsonDecode(r.body);
-    if(mounted) showDialog(context:context,builder:(c)=>AlertDialog(
-      title:const Text('Approval recorded'),
-      content:Text(data['message']),
-      actions:[TextButton(onPressed:()=>Navigator.pop(c),child:const Text('OK'))]));
-    await load();
+  void scrollToEnd() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (scrollController.hasClients) {
+        scrollController.animateTo(
+          scrollController.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 250),
+          curve: Curves.easeOut,
+        );
+      }
+    });
   }
 
-  Future<void> run(Future<void> Function() fn) async {
-    setState(()=>busy=true);
-    try { await fn(); }
-    catch(e) { if(mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('$e'))); }
-    finally { if(mounted) setState(()=>busy=false); }
+  void beginChat() {
+    if (project == null) return;
+    final evidence = project!['evidence'] as List? ?? [];
+    final brief = (project!['brief'] ?? '').toString();
+    final status = (project!['status'] ?? '').toString();
+
+    if (status == 'draft_ready' || status == 'exported') {
+      say('Aapka product draft pehle se saved hai.', 'assistant');
+      say((project!['draft'] ?? '').toString(), 'assistant');
+      ask('PDF export karne ke liye neeche button use karein.', 'complete');
+    } else if (evidence.isEmpty) {
+      ask(
+        'Chaliye isi project ki research complete karte hain. '
+        'Sab se pehle jis market listing ya source ko aapne khud check kiya, uska URL bhejein. '
+        'Agar source abhi nahi hai to "Skip" likhein.',
+        'evidence_url',
+        ['Skip'],
+      );
+    } else if (brief.isEmpty) {
+      startBrief();
+    } else if (status == 'awaiting_approval') {
+      say('Aapka saved product brief ye hai:\n$brief', 'assistant');
+      ask('Kya aap is brief ko approve karte hain?', 'brief_review');
+    } else if (status == 'approved') {
+      startPlatforms();
+    } else {
+      startBrief();
+    }
+  }
+
+  Future<Map<String, dynamic>> post(String path, Map<String, dynamic> body) async {
+    final r = await http.post(
+      Uri.parse('$base/$path'),
+      headers: await studioAuthHeaders(json: true),
+      body: jsonEncode(body),
+    ).timeout(const Duration(seconds: 30));
+    final result = jsonDecode(r.body) as Map<String, dynamic>;
+    if (r.statusCode >= 300) {
+      throw Exception(result['detail'] ?? r.body);
+    }
+    return result;
+  }
+
+  void startBrief() {
+    data.clear();
+    ask(
+      'Research evidence saved hai. Ab buyer ki problem batayein: '
+      'ye product kis mushkil ko solve karega?',
+      'brief_problem',
+    );
+  }
+
+  Future<void> startPlatforms() async {
+    selectedPlatforms.clear();
+    try {
+      final r = await http.get(Uri.parse('$base/platforms'), headers: await studioAuthHeaders());
+      if (r.statusCode == 200) {
+        final items = (jsonDecode(r.body)['platforms'] as List);
+        for (final item in items) {
+          if (item['selected'] == true) {
+            selectedPlatforms.add(item['platform'].toString());
+          }
+        }
+      }
+    } catch (_) {}
+    ask(
+      'Product brief approved hai. Ab batayein aap kin marketplaces ke liye listing tayyar karna chahte hain. '
+      'Neeche ek ya zyada platforms select karein, phir Done dabayein.',
+      'platforms',
+      [...platforms, 'Done'],
+    );
+  }
+
+  Future<void> submit(String raw) async {
+    final value = raw.trim();
+    if (busy || value.isEmpty) return;
+
+    setState(() {
+      busy = true;
+      choices.clear();
+      say(value, 'user');
+      controller.clear();
+    });
+
+    try {
+      if (step == 'evidence_url') {
+        if (value.toLowerCase() == 'skip') {
+          say('Theek hai. Baghair source ke demand ya competition verify nahi hoga. '
+              'Aap baad mein source add kar sakte hain.', 'assistant');
+          startBrief();
+        } else {
+          data['source_url'] = value;
+          ask('Is source/listing ka title kya hai?', 'evidence_title');
+        }
+      } else if (step == 'evidence_title') {
+        data['source_title'] = value;
+        ask('Aapne is listing ya source mein kya dekha? Sirf apne observed facts likhein.', 'evidence_notes');
+      } else if (step == 'evidence_notes') {
+        data['notes'] = value;
+        ask('Demand ka kya signal observe kiya? Agar maloom nahi to "Not checked" likhein.', 'evidence_demand');
+      } else if (step == 'evidence_demand') {
+        data['demand_signal'] = value;
+        ask('Competition ke bare mein kya observe kiya? Numbers sirf tab likhein jab khud verify kiye hon.', 'evidence_competition');
+      } else if (step == 'evidence_competition') {
+        data['competition_signal'] = value;
+        await post('evidence', data);
+        await reloadProject();
+        say('Research evidence existing project mein save ho gaya.', 'assistant');
+        startBrief();
+      } else if (step == 'brief_problem') {
+        data['problem'] = value;
+        ask('Is product ko asal mein kaun khareedega? Target buyer batayein.', 'brief_buyer');
+      } else if (step == 'brief_buyer') {
+        data['buyer'] = value;
+        ask('Aapka product doosre similar products se kis tarah different hoga?', 'brief_difference');
+      } else if (step == 'brief_difference') {
+        data['differentiation'] = value;
+        ask('Aapki suggested selling price kya hogi? Misal: \$4.99. Ya "Not set" likhein.', 'brief_price');
+      } else if (step == 'brief_price') {
+        data['price_hypothesis'] = value.toLowerCase() == 'not set' ? '' : value;
+        final result = await post('brief', data);
+        await reloadProject();
+        ask(
+          'Product brief save ho gaya:\n\n${result['brief']}\n\n'
+          'Review karein. Approve karne par product creation approval unlock hogi.',
+          'brief_review',
+        );
+        readyForReview = true;
+      } else if (step == 'brief_review') {
+        if (['approve', 'yes', 'haan', 'han'].contains(value.toLowerCase())) {
+          await post('approval', {'approved': true});
+          await reloadProject();
+          say('Product brief approved. Ab marketplace selection karte hain.', 'assistant');
+          await startPlatforms();
+        } else if (['decline', 'no', 'cancel', 'nahi'].contains(value.toLowerCase())) {
+          await post('approval', {'approved': false});
+          await reloadProject();
+          ask('Approval decline ho gaya. Brief dobara banane ke liye buyer problem batayein.', 'brief_problem');
+        } else {
+          ask('Approve ya Decline select karein.', 'brief_review', ['Approve', 'Decline']);
+          readyForReview = true;
+        }
+      } else if (step == 'platforms') {
+        if (value.toLowerCase() == 'done') {
+          if (selectedPlatforms.isEmpty) {
+            ask('Kam az kam ek marketplace select karein.', 'platforms', [...platforms, 'Done']);
+          } else {
+            final result = await post('platform-selection', {
+              'platforms': platforms.where(selectedPlatforms.contains).toList(),
+            });
+            ask(
+              'Selected platforms: ${(result['selected'] as List).join(', ')}\n\n'
+              'Kya aap in platforms ke liye listing/upload request approve karte hain?',
+              'platform_review',
+            );
+            readyForReview = true;
+          }
+        } else {
+          if (platforms.contains(value)) {
+            if (selectedPlatforms.contains(value)) {
+              selectedPlatforms.remove(value);
+            } else {
+              selectedPlatforms.add(value);
+            }
+            say(
+              '$value ${selectedPlatforms.contains(value) ? 'select' : 'unselect'} ho gaya.',
+              'assistant',
+            );
+            ask('Mazeed platforms select karein ya Done dabayein.', 'platforms', [...platforms, 'Done']);
+          }
+        }
+      } else if (step == 'platform_review') {
+        if (['approve', 'yes', 'haan', 'han'].contains(value.toLowerCase())) {
+          final result = await post('platform-upload-approval', {'approved': true});
+          say(result['message'].toString(), 'assistant');
+
+          say('AI product draft generate ho raha hai. Thora intezar karein...', 'assistant');
+          final generated = await post('generate-draft', {});
+          await reloadProject();
+
+          say(
+            'AI product draft successfully generate aur save ho gaya.',
+            'assistant',
+          );
+          say(
+            (project?['draft'] ?? generated['draft'] ?? '').toString(),
+            'assistant',
+          );
+          ask(
+            'Aapka AI draft tayyar hai. PDF export karne ke liye dashboard ka button use karein.',
+            'complete',
+          );
+        } else if (['cancel', 'no', 'nahi'].contains(value.toLowerCase())) {
+          final result = await post('platform-upload-approval', {'approved': false});
+          say(result['message']?.toString() ?? 'Marketplace approval cancel kar di gayi.', 'assistant');
+          await reloadProject();
+          ask('Marketplace request cancel ho gayi. Aap dashboard par wapas ja sakte hain.', 'complete');
+        } else {
+          ask('Approve ya Cancel select karein.', 'platform_review', ['Approve', 'Cancel']);
+          readyForReview = true;
+        }
+      }
+    } catch (e) {
+      say('Error: $e', 'assistant');
+      if (step == 'brief_review') {
+        readyForReview = true;
+        choices.addAll(['Approve', 'Decline']);
+      } else if (step == 'platform_review') {
+        readyForReview = true;
+        choices.addAll(['Approve', 'Cancel']);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => busy = false);
+        scrollToEnd();
+      }
+    }
+  }
+
+  Future<void> reloadProject() async {
+    final r = await http.get(Uri.parse(base), headers: await studioAuthHeaders());
+    if (r.statusCode != 200) throw Exception(r.body);
+    project = jsonDecode(r.body) as Map<String, dynamic>;
+  }
+
+  Future<void> exportPdf() async {
+    final headers = await studioAuthHeaders();
+
+    final response = await http.get(
+      Uri.parse('$base/export/pdf?size=letter'),
+      headers: headers,
+    ).timeout(const Duration(seconds: 60));
+
+    if (response.statusCode >= 300) {
+      throw Exception(response.body);
+    }
+
+    final result = jsonDecode(response.body) as Map<String, dynamic>;
+    final downloadPath = result['download_url'].toString();
+    final downloadUrl = Uri.parse('${AppConfig.apiBaseUrl}$downloadPath');
+
+    final download = await http.get(
+      downloadUrl,
+      headers: headers,
+    ).timeout(const Duration(seconds: 90));
+
+    if (download.statusCode != 200) {
+      throw Exception('PDF download failed: ${download.statusCode}');
+    }
+
+    final directory = await getApplicationDocumentsDirectory();
+    final projectId = result['project_id'];
+    final file = File(
+      '${directory.path}/Digital_Empire_Project_${projectId}_letter.pdf',
+    );
+
+    await file.writeAsBytes(download.bodyBytes, flush: true);
+
+    final opened = await OpenFilex.open(file.path);
+    if (opened.type != ResultType.done) {
+      throw Exception('PDF save ho gayi, lekin open nahi hui: ${opened.message}');
+    }
   }
 
   @override
-  Widget build(BuildContext context) => Card(
-    margin:const EdgeInsets.only(top:24),
-    child:Padding(padding:const EdgeInsets.all(16),child:Column(
-      crossAxisAlignment:CrossAxisAlignment.start,children:[
-        const Text('5. Auto Multi-Platform Upload',
-          style:TextStyle(fontSize:19,fontWeight:FontWeight.bold)),
-        const Text('Select one or more platforms. Green ticks show your selection.'),
-        if(loading) const Center(child:CircularProgressIndicator()),
-        ...names.map((n)=>CheckboxListTile(
-          contentPadding:EdgeInsets.zero, activeColor:Colors.green,
-          value:selected.contains(n), title:Text(n),
-          subtitle:Text('Status: ${statuses[n] ?? "Not selected"}'),
-          onChanged:loading||busy?null:(v)=>setState(() {
-            if(v==true) selected.add(n); else selected.remove(n);
-          }))),
-        Text('${selected.length} of 5 selected'),
-        OutlinedButton(
-          onPressed:loading||busy||selected.isEmpty?null:()=>run(save),
-          child:const Text('Save selected platforms')),
-        FilledButton.icon(
-          onPressed:loading||busy||selected.isEmpty?null:()=>run(approve),
-          icon:const Icon(Icons.verified_user),
-          label:const Text('Approve selected upload request')),
-        const Text(
-          'Actual uploads require official marketplace API access and account authorization. This version records selection and approval only; it does not pretend to upload.',
-          style:TextStyle(fontSize:12))
-      ])));
+  Widget build(BuildContext context) {
+    if (loading) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+    if (project == null) {
+      return Scaffold(appBar: AppBar(), body: const Center(child: Text('Project unavailable')));
+    }
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(project!['name'] ?? 'Project Chat'),
+      ),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Chip(label: Text('Project status: ${project!['status']}')),
+            ),
+          ),
+          Expanded(
+            child: ListView.builder(
+              controller: scrollController,
+              padding: const EdgeInsets.all(14),
+              itemCount: messages.length + (busy ? 1 : 0),
+              itemBuilder: (context, index) {
+                if (busy && index == messages.length) {
+                  return const Padding(
+                    padding: EdgeInsets.all(12),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: CircularProgressIndicator(),
+                    ),
+                  );
+                }
+                final item = messages[index];
+                final isUser = item['sender'] == 'user';
+                return Align(
+                  alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+                  child: Container(
+                    constraints: const BoxConstraints(maxWidth: 350),
+                    margin: const EdgeInsets.symmetric(vertical: 5),
+                    padding: const EdgeInsets.all(13),
+                    decoration: BoxDecoration(
+                      color: isUser
+                          ? Theme.of(context).colorScheme.primaryContainer
+                          : Theme.of(context).colorScheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: SelectableText(item['text'] ?? ''),
+                  ),
+                );
+              },
+            ),
+          ),
+          if (step == 'platforms' && !busy)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Wrap(
+                spacing: 7,
+                runSpacing: 6,
+                children: choices.map((choice) {
+                  final selected = selectedPlatforms.contains(choice);
+                  return ActionChip(
+                    avatar: choice == 'Done'
+                        ? const Icon(Icons.check)
+                        : Icon(selected ? Icons.check_box : Icons.add_box_outlined),
+                    label: Text(choice),
+                    onPressed: () {
+                      if (choice == 'Done') {
+                        submit('Done');
+                      } else {
+                        setState(() {
+                          if (selected) {
+                            selectedPlatforms.remove(choice);
+                          } else {
+                            selectedPlatforms.add(choice);
+                          }
+                        });
+                      }
+                    },
+                  );
+                }).toList(),
+              ),
+            )
+          else if (choices.isNotEmpty && !busy)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Wrap(
+                spacing: 8,
+                children: choices.map((choice) => ActionChip(
+                  label: Text(choice),
+                  onPressed: () => submit(choice),
+                )).toList(),
+              ),
+            ),
+          if (readyForReview && !busy)
+            Padding(
+              padding: const EdgeInsets.all(10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: () => submit('Approve'),
+                      child: const Text('Approve'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => submit(step == 'brief_review' ? 'Decline' : 'Cancel'),
+                      child: Text(step == 'brief_review' ? 'Decline' : 'Cancel'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          if (step == 'complete' && (project!['status'] == 'draft_ready' || project!['status'] == 'exported'))
+            Padding(
+              padding: const EdgeInsets.all(10),
+              child: FilledButton.icon(
+                onPressed: busy ? null : () async {
+                  setState(() => busy = true);
+                  try {
+                    await exportPdf();
+                  } catch (e) {
+                    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+                  } finally {
+                    if (mounted) setState(() => busy = false);
+                  }
+                },
+                icon: const Icon(Icons.download),
+                label: const Text('Export & Download PDF'),
+              ),
+            ),
+          if (step != 'complete')
+            SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.all(10),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: controller,
+                        enabled: !busy,
+                        onSubmitted: submit,
+                        decoration: const InputDecoration(
+                          hintText: 'Apna jawab likhein...',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    IconButton.filled(
+                      onPressed: busy ? null : () => submit(controller.text),
+                      icon: const Icon(Icons.send),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          if (step == 'complete')
+            SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.all(10),
+                child: FilledButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: const Text('Back to Dashboard'),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 }

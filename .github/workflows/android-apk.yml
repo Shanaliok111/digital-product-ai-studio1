@@ -44,22 +44,34 @@ jobs:
         run: |
           python3 - <<'PYTHON'
           from pathlib import Path
-          p = Path("android/app/src/main/AndroidManifest.xml")
+          p = Path('android/app/src/main/AndroidManifest.xml')
           s = p.read_text()
-          if "android.permission.INTERNET" not in s:
-              s = s.replace("<application", '<uses-permission android:name="android.permission.INTERNET" />\n    <application', 1)
-          if "android:usesCleartextTraffic" not in s:
-              s = s.replace("<application", '<application android:usesCleartextTraffic="true"', 1)
+          if 'android.permission.INTERNET' not in s:
+              s = s.replace('<application', '<uses-permission android:name="android.permission.INTERNET" />\n    <application', 1)
+          if 'android:usesCleartextTraffic' not in s:
+              s = s.replace('<application', '<application android:usesCleartextTraffic="true"', 1)
+          if 'android:host="login-callback"' not in s:
+              marker = '</activity>'
+              if marker not in s:
+                  raise SystemExit('Android activity tag nahi mila.')
+              intent_filter = '''
+          <intent-filter>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.DEFAULT" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="com.digitalempire.digitalproductaistudio" android:host="login-callback" />
+          </intent-filter>
+          '''
+              s = s.replace(marker, intent_filter + marker, 1)
           p.write_text(s)
           PYTHON
-
       - name: Resolve Flutter dependencies
         working-directory: ${{ env.FLUTTER_APP_DIR }}
         run: flutter pub get
 
       - name: Build release APK
         working-directory: ${{ env.FLUTTER_APP_DIR }}
-        run: flutter build apk --release --dart-define=API_BASE_URL=https://digital-product-ai-studio1.ethiodeploy.app
+        run: flutter build apk --release --dart-define=API_BASE_URL=https://digital-product-ai-studio1.ethiodeploy.app --dart-define=SUPABASE_URL=https://mbsjddlqmifzoytgwqox.supabase.co --dart-define=SUPABASE_PUBLISHABLE_KEY=sb_publishable_QasuzPdPdT9WpkZAQkQQyw_9Pbz8eau
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

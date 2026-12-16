@@ -25,3 +25,20 @@ android/local.properties
 Thumbs.db
 backend/exports/
 *.log
+
+# Local backups and generated files
+*.backup
+*.backup_*
+*.before_*
+*.bak
+backup_*/
+exports/
+
+# Local backups and generated files
+*.backup
+*.backup_*
+*.before_*
+*.bak
+backup_*/
+exports/
+*.pre_*

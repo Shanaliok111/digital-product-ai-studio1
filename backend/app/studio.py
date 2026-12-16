@@ -227,15 +227,36 @@ Use practical explanations and examples.
 Avoid filler, repetition and unsupported claims.
 Make the content original and suitable for a paid digital product.
 """
+    book = ask_ai(prompt, 12000)
+
+    if not isinstance(book, dict):
+        raise HTTPException(502, "AI returned an invalid eBook response")
+
+    chapters = book.get("chapters")
+    if not isinstance(chapters, list) or len(chapters) != data.chapters:
+        raise HTTPException(
+            502,
+            f"AI must return exactly {data.chapters} chapters. Nothing was saved."
+        )
+
+    for index, chapter in enumerate(chapters, 1):
+        if not isinstance(chapter, dict):
+            raise HTTPException(502, f"AI chapter {index} has an invalid format")
+        heading = chapter.get("heading")
+        content = chapter.get("content")
+        if not isinstance(heading, str) or not heading.strip():
+            raise HTTPException(502, f"AI chapter {index} has no heading")
+        if not isinstance(content, str) or len(content.strip()) < 100:
+            raise HTTPException(502, f"AI chapter {index} is incomplete")
+
+    for field in ("title", "introduction", "conclusion"):
+        if not isinstance(book.get(field), str) or not book[field].strip():
+            raise HTTPException(502, f"AI eBook is missing valid {field} content")
+
+    if not isinstance(book.get("key_takeaways"), list):
+        raise HTTPException(502, "AI eBook key takeaways are invalid")
+
     generation_mode = "ai"
-    try:
-        book = ask_ai(prompt, 12000)
-        if not isinstance(book.get("chapters"), list) or not book["chapters"]:
-            book = build_local_ebook(data)
-            generation_mode = "offline_template"
-    except Exception:
-        book = build_local_ebook(data)
-        generation_mode = "offline_template"
 
     ebook_id = uuid.uuid4().hex[:12]
     filename = f"ebook_{ebook_id}.pdf"

@@ -1,8 +1,8 @@
 import os, json
 from pathlib import Path
 from typing import Any
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
 from reportlab.lib.pagesizes import letter, A4
@@ -12,11 +12,48 @@ from reportlab.lib import colors
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, PageBreak
 from reportlab.lib.units import inch
 from .db import connect, init_db
+from .auth import verify_supabase_user, is_owner
 from .models import ProjectCreate, EvidenceCreate, BriefCreate, ApprovalRequest
 
 load_dotenv()
 app = FastAPI(title="Digital Product AI Studio API", version="0.1.0", description="Approval-based product research and digital product creation MVP")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False, allow_methods=["*"], allow_headers=["*"])
+
+
+
+@app.middleware("http")
+async def owner_only_middleware(request: Request, call_next):
+    path = request.url.path
+
+    if request.method == "OPTIONS" or path in {"/health", "/studio/health"}:
+        return await call_next(request)
+
+    authorization = request.headers.get("authorization", "")
+    if not authorization.lower().startswith("bearer "):
+        return JSONResponse(
+            {"detail": "Login required."},
+            status_code=401
+        )
+
+    token = authorization.split(" ", 1)[1].strip()
+
+    try:
+        user = await verify_supabase_user(token)
+    except HTTPException as exc:
+        return JSONResponse(
+            {"detail": exc.detail},
+            status_code=exc.status_code
+        )
+
+    request.state.supabase_user = user
+
+    if path != "/auth/me" and not is_owner(user):
+        return JSONResponse(
+            {"detail": "Private app: owner access only."},
+            status_code=403
+        )
+
+    return await call_next(request)
 
 @app.on_event("startup")
 def startup(): init_db()
@@ -31,6 +68,17 @@ def get_project(con, pid):
 @app.get("/health")
 def health():
     return {"status":"ok", "service":"Digital Product AI Studio", "ai_configured": bool(os.getenv("OPENAI_API_KEY"))}
+
+
+
+@app.get("/auth/me")
+async def auth_me(request: Request):
+    user = request.state.supabase_user
+    return {
+        "id": user.get("id"),
+        "email": user.get("email"),
+        "is_owner": is_owner(user),
+    }
 
 @app.get("/projects")
 def list_projects():
@@ -105,95 +153,42 @@ def generate_draft(project_id: int):
             for item in ev
         )
 
-        if "christmas" in name.lower() or "quest" in name.lower():
-            content = """
-## Product contents
+        from .studio import ask_ai
 
-1. Cover page
-2. Parent and caregiver instructions
-3. Christmas Day adventure story
-4. Family activity checklist
-5. Christmas treasure hunt
-6. Picture and word puzzles
-7. Christmas colouring activity prompts
-8. Family challenge cards
-9. Answer key and completion certificate
+        ai_prompt = f"""
+Create a complete, original, professionally structured digital product.
 
-## Sample activity: Christmas Treasure Hunt
+Product name: {name}
+Product type: {product_type}
+Target audience: {audience}
+Market: {market}
+Approved product brief:
+{brief}
 
-**Instructions:** An adult hides the clue cards in safe, accessible places. Children solve each clue with family members.
+Research evidence supplied by the user:
+{evidence_text}
 
-**Clue 1:** I keep your drinks and food cool. Find me where the milk stays cold.
+Return valid JSON with exactly this field:
+{{
+  "product_content": "Complete product content in Markdown"
+}}
 
-**Clue 2:** I am soft and comfortable. You may sit on me to read a story.
-
-**Clue 3:** I help you see outside. Look through me to find your next clue.
-
-**Family challenge:** Name three kind things your family can do for someone today.
-
-## Printable activity pages
-
-**Page: Christmas Memory Challenge**
-Write or draw three happy memories:
-- A favourite family moment:
-- A kind thing someone did:
-- Something you are thankful for:
-
-**Page: My Christmas Wish**
-Draw or write one wish for your family and one helpful action you can take.
-
-**Page: Completion Certificate**
-Awarded to: ____________________
-For completing the Christmas Day Quest.
-Date: ____________________
-
-## Parent quality checklist
-
-- Check that clues are safe and suitable for the children.
-- Print activity pages on standard paper.
-- Prepare pencils, crayons and optional small prizes.
-- An adult should supervise the treasure hunt.
+Requirements:
+- Produce substantive, usable content, not an outline or generic template.
+- Match the product type, audience, market and approved brief.
+- Include practical sections, examples and activities where appropriate.
+- Do not invent sales figures, demand volumes, competitor counts or market statistics.
+- Do not claim that external facts were independently verified.
+- Make the content original and suitable for human review before sale.
 """
-        else:
-            content = """
-## Product structure
 
-1. Cover page
-2. Welcome and introduction
-3. How to use this product
-4. Main content section 1
-5. Main content section 2
-6. Main content section 3
-7. Practical worksheets or action steps
-8. Review and reflection page
-9. Completion checklist
+        ai_result = ask_ai(ai_prompt, 12000)
+        if not isinstance(ai_result, dict):
+            raise HTTPException(502, "AI returned an invalid product draft")
 
-## Draft content
-
-### Introduction
-Welcome to this product. It is designed to help the intended audience use the subject in a clear, practical and organised way.
-
-### Section 1: Getting started
-Explain the basic idea, prepare the required materials and follow the instructions in order.
-
-### Section 2: Main activities
-Provide clear steps, examples and space for the reader to complete each activity.
-
-### Section 3: Practice and review
-Repeat the key steps, record results and identify what needs improvement.
-
-### Worksheet
-My goal: ____________________
-What I need: ____________________
-My next step: ____________________
-What I learned: ____________________
-
-## Quality checklist
-- Check spelling, grammar and page layout.
-- Confirm all instructions are understandable.
-- Review the content for the intended audience.
-- Remove unsupported claims before selling.
-"""
+        content = ai_result.get("product_content")
+        if not isinstance(content, str) or len(content.strip()) < 300:
+            raise HTTPException(502, "AI product content was incomplete. Nothing was saved.")
 
         draft = f"""# {name}
 
@@ -201,24 +196,23 @@ What I learned: ____________________
 **Product type:** {product_type}
 **Intended audience:** {audience}
 
-## Product concept
+## Approved product concept
 {brief}
 
-## Important research note
-This draft uses only the research evidence recorded in the project. It does not verify sales, demand volume, competitor counts or market size.
-
-## Recorded research evidence
+## Research evidence supplied
 {evidence_text}
 
-{content}
+## AI-generated product content
+
+{content.strip()}
 
 ## Before publishing
 - Review every page and complete any blank fields.
 - Check age suitability, spelling and print layout.
-- Verify that all content is original and that you have rights to any added images.
+- Verify facts and confirm rights to any added images.
 - Test the exported PDF before listing it for sale.
 
-**Generation method:** Local template-based draft. No external AI API was used.
+**Generation method:** OpenAI AI generation. Human review required.
 """
 
         con.execute(
@@ -231,7 +225,7 @@ This draft uses only the research evidence recorded in the project. It does not 
             "project_id": project_id,
             "status": "draft_ready",
             "draft": draft,
-            "generation_method": "local_template"
+            "generation_method": "openai"
         }
 
 @app.get("/projects/{project_id}/export/pdf")
@@ -244,10 +238,12 @@ def export_pdf(project_id: int, size: str = "letter"):
         export_dir = Path(os.getenv("EXPORT_DIR", "./exports"))
         export_dir.mkdir(parents=True, exist_ok=True)
         chosen_size = "a4" if size.lower() == "a4" else "letter"
-        out = export_dir / f"project_{project_id}_{chosen_size}.pdf"
+        out = export_dir / f"project_{project_id}_ai_{chosen_size}.pdf"
 
-        from app.printable import build_quest_pdf
-        page_count = build_quest_pdf(out, p["name"], p["market"], chosen_size)
+        from app.printable import build_ai_product_pdf
+        page_count = build_ai_product_pdf(
+            out, p["name"], p["market"], chosen_size, p["draft"]
+        )
 
         con.execute(
             "UPDATE projects SET status='exported',updated_at=CURRENT_TIMESTAMP WHERE id=?",
@@ -260,18 +256,28 @@ def export_pdf(project_id: int, size: str = "letter"):
             "download_url": f"/projects/{project_id}/download/pdf?size={chosen_size}",
             "size": chosen_size,
             "pages": page_count,
-            "message": "40-page printable PDF created."
+            "message": "AI-generated product PDF created."
         }
 
+
 @app.get("/projects/{project_id}/download/pdf")
-def download_pdf(project_id:int, size:str="letter"):
+def download_pdf(project_id: int, size: str = "letter"):
     with connect() as con:
-        p=get_project(con,project_id)
-        if p["status"] not in ("draft_ready","exported") or not p["draft"]: raise HTTPException(400,"A generated draft is required before PDF download")
-        export_dir=Path(os.getenv("EXPORT_DIR","./exports"))
-        out=export_dir/f"project_{project_id}_{'a4' if size.lower()=='a4' else 'letter'}.pdf"
-        if not out.exists(): raise HTTPException(404,"PDF not exported yet. Call the export endpoint first.")
-        return FileResponse(str(out), media_type="application/pdf", filename=f"digital_product_{project_id}_{size}.pdf")
+        p = get_project(con, project_id)
+        if p["status"] not in ("draft_ready", "exported") or not p["draft"]:
+            raise HTTPException(400, "A generated draft is required before PDF download")
+
+        chosen_size = "a4" if size.lower() == "a4" else "letter"
+        export_dir = Path(os.getenv("EXPORT_DIR", "./exports"))
+        out = export_dir / f"project_{project_id}_ai_{chosen_size}.pdf"
+        if not out.exists():
+            raise HTTPException(404, "AI PDF not exported yet. Call the export endpoint first.")
+
+        return FileResponse(
+            str(out), media_type="application/pdf",
+            filename=f"digital_empire_product_{project_id}_{chosen_size}.pdf"
+        )
+
 
 @app.get("/projects/{project_id}/listing")
 def listing_package(project_id:int):
@@ -282,7 +288,7 @@ def listing_package(project_id:int):
 
 
 # Digital Product AI Studio modules
-from app.studio import router as studio_router
+from .studio import router as studio_router
 app.include_router(studio_router)
 
 

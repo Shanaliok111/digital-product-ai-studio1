@@ -273,3 +273,163 @@ def build_quest_pdf(path, title, market="USA", size="letter"):
         onLaterPages=decorate
     )
     return len(PAGES)
+
+
+def build_ai_product_pdf(path, title, market, size, markdown_text):
+    """Render the saved AI-generated Markdown draft in a premium PDF."""
+    import re
+    from pathlib import Path
+    from xml.sax.saxutils import escape as xml_escape
+    from reportlab.lib.pagesizes import A4, letter
+    from reportlab.lib import colors
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.enums import TA_CENTER
+    from reportlab.lib.units import inch
+    from reportlab.platypus import (
+        SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle,
+        KeepTogether
+    )
+
+    pagesize = A4 if str(size).lower() == "a4" else letter
+    width, height = pagesize
+    green = colors.HexColor("#176B45")
+    gold = colors.HexColor("#D5A63C")
+    cream = colors.HexColor("#FFF8E9")
+    pale = colors.HexColor("#EFF7F0")
+    ink = colors.HexColor("#35443B")
+
+    styles = getSampleStyleSheet()
+    styles.add(ParagraphStyle(
+        name="AIProductTitle", parent=styles["Title"],
+        fontName="Helvetica-Bold", fontSize=25, leading=31,
+        alignment=TA_CENTER, textColor=green, spaceAfter=16
+    ))
+    styles.add(ParagraphStyle(
+        name="AIProductH1", parent=styles["Heading1"],
+        fontName="Helvetica-Bold", fontSize=17, leading=22,
+        textColor=green, spaceBefore=15, spaceAfter=9
+    ))
+    styles.add(ParagraphStyle(
+        name="AIProductH2", parent=styles["Heading2"],
+        fontName="Helvetica-Bold", fontSize=13, leading=18,
+        textColor=green, spaceBefore=11, spaceAfter=6
+    ))
+    styles.add(ParagraphStyle(
+        name="AIProductH3", parent=styles["Heading3"],
+        fontName="Helvetica-Bold", fontSize=11, leading=15,
+        textColor=colors.HexColor("#755B32"), spaceBefore=8, spaceAfter=4
+    ))
+    styles.add(ParagraphStyle(
+        name="AIProductBody", parent=styles["BodyText"],
+        fontName="Helvetica", fontSize=9.5, leading=14,
+        textColor=ink, spaceAfter=7
+    ))
+    styles.add(ParagraphStyle(
+        name="AIProductBullet", parent=styles["BodyText"],
+        fontName="Helvetica", fontSize=9.5, leading=14,
+        textColor=ink, leftIndent=17, firstLineIndent=-9, spaceAfter=4
+    ))
+    styles.add(ParagraphStyle(
+        name="AIProductMeta", parent=styles["BodyText"],
+        fontSize=9, leading=13, alignment=TA_CENTER,
+        textColor=colors.HexColor("#755B32"), spaceAfter=6
+    ))
+
+    def inline_markup(text):
+        safe = xml_escape(text)
+        safe = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", safe)
+        safe = re.sub(r"\*(.+?)\*", r"<i>\1</i>", safe)
+        return safe
+
+    def decorate(canvas, doc):
+        canvas.saveState()
+        canvas.setFillColor(cream)
+        canvas.rect(0, height - 12, width, 12, fill=1, stroke=0)
+        canvas.setFillColor(green)
+        canvas.rect(0, height - 17, width, 5, fill=1, stroke=0)
+        canvas.setStrokeColor(gold)
+        canvas.setLineWidth(0.8)
+        canvas.line(42, 43, width - 42, 43)
+        canvas.setFont("Helvetica-Bold", 8)
+        canvas.setFillColor(green)
+        canvas.drawString(44, 29, "DIGITAL EMPIRE")
+        canvas.setFont("Helvetica", 8)
+        canvas.setFillColor(colors.HexColor("#755B32"))
+        canvas.drawRightString(width - 44, 29, f"Page {doc.page}")
+        canvas.restoreState()
+
+    story = [
+        Spacer(1, 0.55 * inch),
+        Paragraph(xml_escape(str(title)), styles["AIProductTitle"]),
+        Paragraph(
+            f"MARKET: {xml_escape(str(market))}  |  AI-GENERATED PRODUCT",
+            styles["AIProductMeta"]
+        ),
+        Spacer(1, 0.18 * inch),
+    ]
+
+    lines = str(markdown_text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    paragraph_lines = []
+    bullet_lines = []
+
+    def flush_paragraph():
+        nonlocal paragraph_lines
+        if paragraph_lines:
+            text = " ".join(x.strip() for x in paragraph_lines)
+            story.append(Paragraph(inline_markup(text), styles["AIProductBody"]))
+            paragraph_lines = []
+
+    def flush_bullets():
+        nonlocal bullet_lines
+        if bullet_lines:
+            for item in bullet_lines:
+                story.append(Paragraph(
+                    "• " + inline_markup(item), styles["AIProductBullet"]
+                ))
+            bullet_lines = []
+
+    for raw in lines:
+        line = raw.strip()
+        if not line:
+            flush_paragraph()
+            flush_bullets()
+            continue
+
+        heading = re.match(r"^(#{1,3})\s+(.+)$", line)
+        bullet = re.match(r"^(?:[-*+]|\u2022)\s+(.+)$", line)
+        numbered = re.match(r"^\d+[.)]\s+(.+)$", line)
+
+        if heading:
+            flush_paragraph()
+            flush_bullets()
+            level = len(heading.group(1))
+            style = {
+                1: styles["AIProductH1"],
+                2: styles["AIProductH2"],
+                3: styles["AIProductH3"]
+            }[level]
+            story.append(Paragraph(inline_markup(heading.group(2)), style))
+        elif bullet or numbered:
+            flush_paragraph()
+            item = (bullet or numbered).group(1)
+            bullet_lines.append(item if bullet else line)
+        else:
+            flush_bullets()
+            paragraph_lines.append(line)
+
+    flush_paragraph()
+    flush_bullets()
+
+    if not story:
+        raise ValueError("AI draft is empty; PDF was not created.")
+
+    output = Path(path)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    doc = SimpleDocTemplate(
+        str(output), pagesize=pagesize,
+        rightMargin=48, leftMargin=48,
+        topMargin=58, bottomMargin=58,
+        title=str(title), author="Digital Empire"
+    )
+    doc.build(story, onFirstPage=decorate, onLaterPages=decorate)
+    return doc.page

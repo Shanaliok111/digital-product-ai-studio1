@@ -467,7 +467,8 @@ def guided_chat(data: ChatGuideRequest):
                     "name": context.get("idea", "New digital product")[:120],
                     "market": context.get("market", "USA"),
                     "product_type": context.get("product_type", "printable"),
-                    "audience": context.get("audience", "")
+                    "audience": context.get("audience", ""),
+                    "custom_instructions": context.get("custom_instructions", "")
                 },
                 "context": context
             }

@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS projects (
  market TEXT NOT NULL DEFAULT 'USA',
  product_type TEXT NOT NULL DEFAULT 'printable',
  audience TEXT NOT NULL DEFAULT '',
+ custom_instructions TEXT NOT NULL DEFAULT '',
  status TEXT NOT NULL DEFAULT 'research',
  brief TEXT NOT NULL DEFAULT '',
  draft TEXT NOT NULL DEFAULT '',
@@ -40,6 +41,15 @@ def connect():
 def init_db():
     with connect() as con:
         con.executescript(SCHEMA + PLATFORM_SCHEMA)
+        columns = {
+            row["name"]
+            for row in con.execute("PRAGMA table_info(projects)").fetchall()
+        }
+        if "custom_instructions" not in columns:
+            con.execute(
+                "ALTER TABLE projects ADD COLUMN custom_instructions TEXT NOT NULL DEFAULT ''"
+            )
+            con.commit()
 
 
 PLATFORM_SCHEMA = '''

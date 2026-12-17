@@ -347,6 +347,7 @@ class ChatPage extends StatefulWidget {
 
 class _ChatPageState extends State<ChatPage> {
   final controller = TextEditingController();
+  final promptController = TextEditingController();
   final scrollController = ScrollController();
 
   final List<Map<String, String>> messages = [];
@@ -369,6 +370,7 @@ class _ChatPageState extends State<ChatPage> {
   @override
   void dispose() {
     controller.dispose();
+    promptController.dispose();
     scrollController.dispose();
     super.dispose();
   }
@@ -397,7 +399,10 @@ class _ChatPageState extends State<ChatPage> {
         body: jsonEncode({
           'step': step,
           'message': text,
-          'context': chatContext,
+          'context': {
+            ...chatContext,
+            'custom_instructions': promptController.text.trim(),
+          },
         }),
       ).timeout(const Duration(seconds: 180));
 
@@ -507,7 +512,7 @@ class _ChatPageState extends State<ChatPage> {
                           : Theme.of(context).colorScheme.surfaceContainerHighest,
                       borderRadius: BorderRadius.circular(14),
                     ),
-                    child: Text(item['text'] ?? ''),
+                    child: SelectableText(item['text'] ?? ''),
                   ),
                 );
               },
@@ -549,6 +554,33 @@ class _ChatPageState extends State<ChatPage> {
                     ),
                   ),
                 ],
+              ),
+            ),
+
+          if (!readyForReview && !finished)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: Card(
+                child: ExpansionTile(
+                  leading: const Icon(Icons.edit_note),
+                  title: const Text('Extra instructions (optional)'),
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                      child: TextField(
+                        controller: promptController,
+                        enabled: !busy,
+                        minLines: 3,
+                        maxLines: 7,
+                        maxLength: 10000,
+                        decoration: const InputDecoration(
+                          hintText: 'Product ke liye apni extra instructions likhein...',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
 
@@ -608,6 +640,7 @@ class ProjectPage extends StatefulWidget {
 class _ProjectPageState extends State<ProjectPage> {
   Map<String, dynamic>? project;
   final controller = TextEditingController();
+  final promptController = TextEditingController();
   final scrollController = ScrollController();
   final List<Map<String, String>> messages = [];
   final List<String> choices = [];
@@ -631,6 +664,7 @@ class _ProjectPageState extends State<ProjectPage> {
   @override
   void dispose() {
     controller.dispose();
+    promptController.dispose();
     scrollController.dispose();
     super.dispose();
   }
@@ -646,6 +680,7 @@ class _ProjectPageState extends State<ProjectPage> {
       );
       if (r.statusCode != 200) throw Exception(r.body);
       project = jsonDecode(r.body) as Map<String, dynamic>;
+      promptController.text = (project!['custom_instructions'] ?? '').toString();
       if (mounted) setState(() => loading = false);
       beginChat();
     } catch (e) {
@@ -710,6 +745,9 @@ class _ProjectPageState extends State<ProjectPage> {
   }
 
   Future<Map<String, dynamic>> post(String path, Map<String, dynamic> body) async {
+    if (path == 'brief' || path == 'generate-draft') {
+      body['custom_instructions'] = promptController.text.trim();
+    }
     final r = await http.post(
       Uri.parse('$base/$path'),
       headers: await studioAuthHeaders(json: true),
@@ -1080,6 +1118,33 @@ class _ProjectPageState extends State<ProjectPage> {
                 label: const Text('Export & Download PDF'),
               ),
             ),
+          if (step != 'complete')
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: Card(
+                child: ExpansionTile(
+                  leading: const Icon(Icons.edit_note),
+                  title: const Text('Extra instructions (optional)'),
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                      child: TextField(
+                        controller: promptController,
+                        enabled: !busy,
+                        minLines: 3,
+                        maxLines: 7,
+                        maxLength: 10000,
+                        decoration: const InputDecoration(
+                          hintText: 'Product ke liye apni extra instructions likhein...',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
           if (step != 'complete')
             SafeArea(
               child: Padding(

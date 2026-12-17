@@ -1,7 +1,7 @@
 import os, json
 from pathlib import Path
 from typing import Any
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Body
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
@@ -89,7 +89,7 @@ def list_projects():
 @app.post("/projects")
 def create_project(data: ProjectCreate):
     with connect() as con:
-        cur=con.execute("INSERT INTO projects(name,market,product_type,audience) VALUES(?,?,?,?)", (data.name,data.market,data.product_type,data.audience))
+        cur=con.execute("INSERT INTO projects(name,market,product_type,audience,custom_instructions) VALUES(?,?,?,?,?)", (data.name,data.market,data.product_type,data.audience,data.custom_instructions))
         con.commit(); return rowdict(get_project(con,cur.lastrowid))
 
 @app.get("/projects/{project_id}")
@@ -112,7 +112,7 @@ def save_brief(project_id:int, data:BriefCreate):
     brief=(f"Buyer problem: {data.problem}\nTarget buyer: {data.buyer}\nDifferentiation: {data.differentiation}\nPrice hypothesis: {data.price_hypothesis or 'Not set'}")
     with connect() as con:
         p=get_project(con,project_id)
-        con.execute("UPDATE projects SET brief=?,status='awaiting_approval',updated_at=CURRENT_TIMESTAMP WHERE id=?",(brief,project_id)); con.commit()
+        con.execute("UPDATE projects SET brief=?,custom_instructions=?,status='awaiting_approval',updated_at=CURRENT_TIMESTAMP WHERE id=?",(brief,data.custom_instructions,project_id)); con.commit()
         return {"project_id":project_id,"status":"awaiting_approval","brief":brief,"message":"Brief saved. Product creation remains locked until explicit approval."}
 
 @app.post("/projects/{project_id}/approval")
@@ -125,7 +125,8 @@ def set_approval(project_id:int, data:ApprovalRequest):
         return {"project_id":project_id,"status":status,"message":"Approved. Draft generation is now available." if data.approved else "Approval declined. Project returned to research."}
 
 @app.post("/projects/{project_id}/generate-draft")
-def generate_draft(project_id: int):
+def generate_draft(project_id: int, data: dict | None = Body(default=None)):
+    data = data or {}
     with connect() as con:
         p = get_project(con, project_id)
 
@@ -153,6 +154,16 @@ def generate_draft(project_id: int):
             for item in ev
         )
 
+        custom_instructions = str(
+            data.get("custom_instructions") or p["custom_instructions"] or ""
+        ).strip()[:10000]
+
+        con.execute(
+            "UPDATE projects SET custom_instructions=? WHERE id=?",
+            (custom_instructions, project_id)
+        )
+        con.commit()
+
         from .studio import ask_ai
 
         ai_prompt = f"""
@@ -167,6 +178,9 @@ Approved product brief:
 
 Research evidence supplied by the user:
 {evidence_text}
+
+Additional instructions from the user:
+{custom_instructions or 'None supplied'}
 
 Return valid JSON with exactly this field:
 {{

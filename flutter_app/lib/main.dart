@@ -886,6 +886,13 @@ class _ProjectPageState extends State<ProjectPage> {
               'assistant',
             );
             ask('Mazeed platforms select karein ya Done dabayein.', 'platforms', [...platforms, 'Done']);
+          } else {
+            ask(
+              'Aapki instructions receive ho gayi hain. Marketplace select karne ke liye buttons use karein. '
+              'Etsy, Gumroad aur Payhip select karke Done dabayein.',
+              'platforms',
+              [...platforms, 'Done'],
+            );
           }
         }
       } else if (step == 'platform_review') {

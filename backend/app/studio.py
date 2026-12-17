@@ -1,3 +1,5 @@
+import logging
+logger = logging.getLogger(__name__)
 import os
 import json
 import uuid
@@ -540,4 +542,10 @@ def assistant_chat(data: AssistantChatRequest):
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(502, f"AI chat failed: {str(exc)[:250]}")
+        logger.exception(
+            "AI chat upstream failure (type=%s status=%s request_id=%s)",
+            type(exc).__name__,
+            getattr(exc, "status_code", None),
+            getattr(exc, "request_id", None)
+        )
+        raise HTTPException(502, f"AI chat failed: {type(exc).__name__}")

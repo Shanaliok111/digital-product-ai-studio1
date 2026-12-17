@@ -31,11 +31,16 @@ load_dotenv(BASE / ".env")
 router = APIRouter(prefix="/studio", tags=["AI Studio"])
 
 
+_GEMINI_CLIENT = None
+
 def gemini_client():
+    global _GEMINI_CLIENT
     key = os.getenv("GEMINI_API_KEY")
     if not key:
         raise HTTPException(503, "GEMINI_API_KEY is not configured")
-    return genai.Client(api_key=key)
+    if _GEMINI_CLIENT is None:
+        _GEMINI_CLIENT = genai.Client(api_key=key)
+    return _GEMINI_CLIENT
 
 
 def gemini_model():

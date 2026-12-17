@@ -67,7 +67,7 @@ def get_project(con, pid):
 
 @app.get("/health")
 def health():
-    return {"status":"ok", "service":"Digital Product AI Studio", "ai_configured": bool(os.getenv("OPENAI_API_KEY"))}
+    return {"status":"ok", "service":"Digital Product AI Studio", "ai_configured": bool(os.getenv("GEMINI_API_KEY") or os.getenv("OPENAI_API_KEY"))}
 
 
 

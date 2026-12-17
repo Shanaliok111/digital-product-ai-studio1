@@ -11,7 +11,7 @@ from dotenv import load_dotenv
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from openai import OpenAI
+from google import genai
 
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
@@ -31,38 +31,46 @@ load_dotenv(BASE / ".env")
 router = APIRouter(prefix="/studio", tags=["AI Studio"])
 
 
-def ai_client():
-    key = os.getenv("OPENAI_API_KEY")
+def gemini_client():
+    key = os.getenv("GEMINI_API_KEY")
     if not key:
-        raise HTTPException(503, "OPENAI_API_KEY is not configured")
-    return OpenAI(api_key=key)
+        raise HTTPException(503, "GEMINI_API_KEY is not configured")
+    return genai.Client(api_key=key)
+
+
+def gemini_model():
+    return os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+
 
 
 def ask_ai(prompt, max_tokens=7000):
     try:
-        response = ai_client().chat.completions.create(
-            model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
-            messages=[
-                {
-                    "role": "system",
-                    "content": (
-                        "You are an expert digital publishing and "
-                        "market research assistant. Return valid JSON "
-                        "only. Never invent verified sales figures, "
-                        "live search volume, or competitor statistics."
-                    )
-                },
-                {"role": "user", "content": prompt}
-            ],
-            response_format={"type": "json_object"},
-            max_tokens=max_tokens,
-            temperature=0.7
+        response = gemini_client().models.generate_content(
+            model=gemini_model(),
+            contents=prompt,
+            config={
+                "system_instruction": (
+                    "You are an expert digital publishing and market research assistant. "
+                    "Return valid JSON only. Never invent verified sales figures, "
+                    "live search volume, or competitor statistics."
+                ),
+                "response_mime_type": "application/json",
+                "max_output_tokens": max_tokens,
+                "temperature": 0.7,
+            },
         )
-        return json.loads(response.choices[0].message.content)
+        if not response.text:
+            raise ValueError("Gemini returned an empty response")
+        return json.loads(response.text)
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(502, f"AI generation failed: {str(exc)[:350]}")
+        logger.exception(
+            "Gemini generation failed (type=%s code=%s)",
+            type(exc).__name__, getattr(exc, "code", None)
+        )
+        raise HTTPException(502, f"Gemini generation failed: {type(exc).__name__}")
+
 
 
 class HuntRequest(BaseModel):
@@ -89,7 +97,7 @@ def studio_health():
         "product_hunter": True,
         "ebook_creator": True,
         "pdf_export": True,
-        "ai_configured": bool(os.getenv("OPENAI_API_KEY"))
+        "ai_configured": bool(os.getenv("GEMINI_API_KEY"))
     }
 
 
@@ -516,36 +524,43 @@ def assistant_chat(data: AssistantChatRequest):
         total_chars += len(content)
 
     try:
-        response = ai_client().chat.completions.create(
-            model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
-            messages=[
-                {
-                    "role": "system",
-                    "content": (
-                        "You are Digital Empire's AI assistant inside Digital Product AI Studio. "
-                        "Help with digital product research, ebooks, printables, planners, "
-                        "workbooks, international markets, pricing hypotheses, and publishing. "
-                        "Reply in the language used by the user. Be accurate, practical and clear. "
-                        "Never claim live research, verified sales, or completed publishing unless "
-                        "actually verified. Ask for approval before consequential project actions. "
-                        "Do not expose secrets or API keys."
-                    )
-                },
-                *history,
-                {"role": "user", "content": message}
-            ],
-            max_tokens=3000,
-            temperature=0.6
+        contents = []
+        for item in history:
+            contents.append({
+                "role": "user" if item["role"] == "user" else "model",
+                "parts": [{"text": item["content"]}],
+            })
+        contents.append({
+            "role": "user",
+            "parts": [{"text": message}],
+        })
+
+        response = gemini_client().models.generate_content(
+            model=gemini_model(),
+            contents=contents,
+            config={
+                "system_instruction": (
+                    "You are Digital Empire's AI assistant inside Digital Product AI Studio. "
+                    "Help with digital product research, ebooks, printables, planners, "
+                    "workbooks, international markets, pricing hypotheses, and publishing. "
+                    "Reply in the language used by the user. Be accurate, practical and clear. "
+                    "Never claim live research, verified sales, or completed publishing unless "
+                    "actually verified. Ask for approval before consequential project actions. "
+                    "Do not expose secrets or API keys."
+                ),
+                "max_output_tokens": 3000,
+                "temperature": 0.6,
+            },
         )
-        answer = response.choices[0].message.content or ""
+        answer = (response.text or "").strip()
+        if not answer:
+            raise HTTPException(502, "Gemini returned an empty response")
         return {"reply": answer}
     except HTTPException:
         raise
     except Exception as exc:
         logger.exception(
-            "AI chat upstream failure (type=%s status=%s request_id=%s)",
-            type(exc).__name__,
-            getattr(exc, "status_code", None),
-            getattr(exc, "request_id", None)
+            "Gemini chat failure (type=%s code=%s)",
+            type(exc).__name__, getattr(exc, "code", None)
         )
-        raise HTTPException(502, f"AI chat failed: {type(exc).__name__}")
+        raise HTTPException(502, f"Gemini chat failed: {type(exc).__name__}")

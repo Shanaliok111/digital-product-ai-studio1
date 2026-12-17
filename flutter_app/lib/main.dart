@@ -850,13 +850,18 @@ class _ProjectPageState extends State<ProjectPage> {
         data['problem'] = value;
         ask('Is product ko asal mein kaun khareedega? Target buyer batayein.', 'brief_buyer');
       } else if (step == 'brief_buyer') {
-        data['buyer'] = value;
+        data['buyer'] = value.trim();
         ask('Aapka product doosre similar products se kis tarah different hoga?', 'brief_difference');
       } else if (step == 'brief_difference') {
         data['differentiation'] = value;
         ask('Aapki suggested selling price kya hogi? Misal: \$4.99. Ya "Not set" likhein.', 'brief_price');
       } else if (step == 'brief_price') {
-        data['price_hypothesis'] = value.toLowerCase() == 'not set' ? '' : value;
+        final price = value.trim();
+        if (price.length > 100) {
+          ask('Price 100 characters se kam likhein. Misal: USA $7.99; UK £6.49.', 'brief_price');
+          return;
+        }
+        data['price_hypothesis'] = price.toLowerCase() == 'not set' ? '' : price;
         final result = await post('brief', data);
         await reloadProject();
         ask(

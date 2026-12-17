@@ -17,7 +17,7 @@ class EvidenceCreate(BaseModel):
 
 class BriefCreate(BaseModel):
     problem: str = Field(min_length=10, max_length=1500)
-    buyer: str = Field(min_length=3, max_length=300)
+    buyer: str = Field(min_length=3, max_length=1000)
     differentiation: str = Field(min_length=10, max_length=1500)
     price_hypothesis: str = Field(default='', max_length=100)
     custom_instructions: str = Field(default='', max_length=10000)

@@ -858,7 +858,7 @@ class _ProjectPageState extends State<ProjectPage> {
       } else if (step == 'brief_price') {
         final price = value.trim();
         if (price.length > 100) {
-          ask('Price 100 characters se kam likhein. Misal: USA $7.99; UK £6.49.', 'brief_price');
+          ask('Price 100 characters se kam likhein. Misal: USA \$7.99; UK £6.49.', 'brief_price');
           return;
         }
         data['price_hypothesis'] = price.toLowerCase() == 'not set' ? '' : price;

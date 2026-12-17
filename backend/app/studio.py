@@ -487,3 +487,57 @@ def guided_chat(data: ChatGuideRequest):
         }
 
     raise HTTPException(400, "Unknown chat step")
+
+
+class AssistantChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=50000)
+    history: list[dict] = Field(default_factory=list)
+
+
+@router.post("/assistant-chat")
+def assistant_chat(data: AssistantChatRequest):
+    message = data.message.strip()
+    if not message:
+        raise HTTPException(400, "Message cannot be empty")
+
+    history = []
+    total_chars = 0
+    for item in data.history[-16:]:
+        role = str(item.get("role", ""))
+        content = str(item.get("content", "")).strip()
+        if role not in ("user", "assistant") or not content:
+            continue
+        content = content[:12000]
+        if total_chars + len(content) > 35000:
+            break
+        history.append({"role": role, "content": content})
+        total_chars += len(content)
+
+    try:
+        response = ai_client().chat.completions.create(
+            model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "You are Digital Empire's AI assistant inside Digital Product AI Studio. "
+                        "Help with digital product research, ebooks, printables, planners, "
+                        "workbooks, international markets, pricing hypotheses, and publishing. "
+                        "Reply in the language used by the user. Be accurate, practical and clear. "
+                        "Never claim live research, verified sales, or completed publishing unless "
+                        "actually verified. Ask for approval before consequential project actions. "
+                        "Do not expose secrets or API keys."
+                    )
+                },
+                *history,
+                {"role": "user", "content": message}
+            ],
+            max_tokens=3000,
+            temperature=0.6
+        )
+        answer = response.choices[0].message.content or ""
+        return {"reply": answer}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(502, f"AI chat failed: {str(exc)[:250]}")

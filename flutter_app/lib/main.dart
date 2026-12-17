@@ -7,6 +7,9 @@ import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:open_filex/open_filex.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:speech_to_text/speech_to_text.dart';
+import 'package:flutter_tts/flutter_tts.dart';
 import 'config.dart';
 
 Future<void> main() async {
@@ -300,6 +303,23 @@ class _DashboardPageState extends State<DashboardPage> {
   }
   @override Widget build(BuildContext context)=>Scaffold(
     appBar:AppBar(title:const Text('Digital Product AI Studio'),actions:[
+      PopupMenuButton<String>(
+        tooltip: 'More options',
+        onSelected: (value) {
+          if (value == 'ai_chat') {
+            Navigator.push(context, MaterialPageRoute(builder: (_) => const AIChatPage()));
+          }
+          if (value == 'guided') {
+            Navigator.push(context, MaterialPageRoute(builder: (_) => const ChatPage())).then((_) => refresh());
+          }
+        },
+        itemBuilder: (_) => const [
+          PopupMenuItem(value: 'ai_chat', child: ListTile(
+            leading: Icon(Icons.auto_awesome), title: Text('AI Chat'))),
+          PopupMenuItem(value: 'guided', child: ListTile(
+            leading: Icon(Icons.playlist_add_check), title: Text('Guided Project Setup'))),
+        ],
+      ),
       IconButton(
         tooltip:'Chat with Studio',
         onPressed:()=>Navigator.push(
@@ -1188,6 +1208,290 @@ class _ProjectPageState extends State<ProjectPage> {
                 ),
               ),
             ),
+        ],
+      ),
+    );
+  }
+}
+
+
+class AIChatPage extends StatefulWidget {
+  const AIChatPage({super.key});
+  @override
+  State<AIChatPage> createState() => _AIChatPageState();
+}
+
+class _AIChatPageState extends State<AIChatPage> {
+  static const _historyKey = 'digital_empire_ai_chat_v1';
+  static const _draftKey = 'digital_empire_ai_chat_draft_v1';
+
+  final _input = TextEditingController();
+  final _scroll = ScrollController();
+  final _speech = SpeechToText();
+  final _tts = FlutterTts();
+  final List<Map<String, String>> _messages = [];
+
+  bool _busy = false;
+  bool _speechReady = false;
+  bool _listening = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _restore();
+    _initVoice();
+  }
+
+  Future<void> _restore() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getString(_historyKey);
+    final draft = prefs.getString(_draftKey);
+    if (!mounted) return;
+    if (saved != null) {
+      try {
+        final decoded = jsonDecode(saved) as List;
+        _messages.addAll(decoded.map((e) => Map<String, String>.from(e)));
+      } catch (_) {}
+    }
+    if (draft != null) _input.text = draft;
+    setState(() {});
+  }
+
+  Future<void> _save() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_historyKey, jsonEncode(_messages));
+    await prefs.setString(_draftKey, _input.text);
+  }
+
+  Future<void> _initVoice() async {
+    try {
+      _speechReady = await _speech.initialize();
+      await _tts.setSpeechRate(0.48);
+      if (mounted) setState(() {});
+    } catch (_) {}
+  }
+
+  Future<void> _toggleMic() async {
+    if (!_speechReady || _busy) return;
+    if (_listening) {
+      await _speech.stop();
+      if (mounted) setState(() => _listening = false);
+      return;
+    }
+    final available = await _speech.initialize();
+    if (!available) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Speech recognition is unavailable on this device.')),
+        );
+      }
+      return;
+    }
+    setState(() => _listening = true);
+    await _speech.listen(
+      onResult: (result) {
+        if (!mounted) return;
+        setState(() => _input.text = result.recognizedWords);
+        _save();
+      },
+    );
+  }
+
+  Future<void> _send() async {
+    final text = _input.text.trim();
+    if (text.isEmpty || _busy) return;
+
+    final previous = _messages.map((m) => {
+      'role': m['role']!,
+      'content': m['content']!,
+    }).toList();
+
+    setState(() {
+      _messages.add({'role': 'user', 'content': text});
+      _input.clear();
+      _busy = true;
+    });
+    await _save();
+
+    try {
+      final response = await http.post(
+        Uri.parse('${AppConfig.apiBaseUrl}/studio/assistant-chat'),
+        headers: await studioAuthHeaders(json: true),
+        body: jsonEncode({'message': text, 'history': previous}),
+      ).timeout(const Duration(seconds: 180));
+
+      if (response.statusCode >= 300) {
+        throw Exception(response.body);
+      }
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      final answer = (data['reply'] ?? '').toString();
+      if (answer.isEmpty) throw Exception('AI returned an empty response.');
+
+      if (!mounted) return;
+      setState(() => _messages.add({'role': 'assistant', 'content': answer}));
+      await _save();
+    } catch (e) {
+      if (mounted) {
+        setState(() => _messages.add({
+          'role': 'assistant',
+          'content': 'Request failed: $e',
+        }));
+        await _save();
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (_scroll.hasClients) {
+            _scroll.animateTo(
+              _scroll.position.maxScrollExtent,
+              duration: const Duration(milliseconds: 250),
+              curve: Curves.easeOut,
+            );
+          }
+        });
+      }
+    }
+  }
+
+  Future<void> _clearHistory() async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Clear chat history?'),
+        content: const Text('Saved AI chat messages on this device will be cleared.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Clear')),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+    setState(() => _messages.clear());
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_historyKey);
+  }
+
+  @override
+  void dispose() {
+    _input.dispose();
+    _scroll.dispose();
+    _speech.stop();
+    _tts.stop();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Digital Empire AI Chat'),
+        actions: [
+          IconButton(
+            tooltip: 'Clear chat history',
+            onPressed: _busy ? null : _clearHistory,
+            icon: const Icon(Icons.delete_outline),
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Expanded(
+            child: _messages.isEmpty
+                ? const Center(
+                    child: Padding(
+                      padding: EdgeInsets.all(24),
+                      child: Text(
+                        'Ask anything about digital products, market research, '
+                        'ebooks, printables or your projects.',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  )
+                : ListView.builder(
+                    controller: _scroll,
+                    padding: const EdgeInsets.all(14),
+                    itemCount: _messages.length + (_busy ? 1 : 0),
+                    itemBuilder: (context, index) {
+                      if (_busy && index == _messages.length) {
+                        return const Padding(
+                          padding: EdgeInsets.all(12),
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: CircularProgressIndicator(),
+                          ),
+                        );
+                      }
+                      final item = _messages[index];
+                      final isUser = item['role'] == 'user';
+                      return Align(
+                        alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+                        child: Container(
+                          constraints: const BoxConstraints(maxWidth: 340),
+                          margin: const EdgeInsets.symmetric(vertical: 6),
+                          padding: const EdgeInsets.all(13),
+                          decoration: BoxDecoration(
+                            color: isUser
+                                ? Theme.of(context).colorScheme.primaryContainer
+                                : Theme.of(context).colorScheme.surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              SelectableText(item['content'] ?? ''),
+                              if (!isUser)
+                                Align(
+                                  alignment: Alignment.centerRight,
+                                  child: IconButton(
+                                    tooltip: 'Read reply aloud',
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: () => _tts.speak(item['content'] ?? ''),
+                                    icon: const Icon(Icons.volume_up_outlined, size: 20),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(10, 6, 10, 10),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  IconButton(
+                    tooltip: _listening ? 'Stop microphone' : 'Voice input',
+                    onPressed: _busy ? null : _toggleMic,
+                    icon: Icon(_listening ? Icons.mic : Icons.mic_none),
+                  ),
+                  Expanded(
+                    child: TextField(
+                      controller: _input,
+                      enabled: !_busy,
+                      minLines: 1,
+                      maxLines: 6,
+                      keyboardType: TextInputType.multiline,
+                      onChanged: (_) => _save(),
+                      onSubmitted: (_) => _send(),
+                      decoration: const InputDecoration(
+                        hintText: 'Write a message or paste a long prompt...',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton.filled(
+                    onPressed: _busy ? null : _send,
+                    icon: const Icon(Icons.send),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ],
       ),
     );

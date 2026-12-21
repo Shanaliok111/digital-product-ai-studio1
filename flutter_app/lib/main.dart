@@ -347,7 +347,35 @@ class _DashboardPageState extends State<DashboardPage> {
     ),
     body:RefreshIndicator(onRefresh:refresh,child:ListView(padding:const EdgeInsets.all(16),children:[
       Card(color:Theme.of(context).colorScheme.primaryContainer,child:const Padding(padding:EdgeInsets.all(18),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('Research. Approve. Create.' ,style:TextStyle(fontSize:21,fontWeight:FontWeight.bold)),SizedBox(height:6),Text('Find product opportunities, review the evidence, approve the brief, then create your downloadable product.')]))),
-      const SizedBox(height:16), const Text('Your projects',style:TextStyle(fontSize:18,fontWeight:FontWeight.bold)),
+      Card(
+  child: Column(
+    children: [
+      ListTile(
+        leading: const CircleAvatar(child: Icon(Icons.travel_explore)),
+        title: const Text('AI Product Hunter'),
+        subtitle: const Text('Explore product opportunities in USA and UK'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const ProductHunterPage()),
+        ),
+      ),
+      const Divider(height: 1),
+      ListTile(
+        leading: const CircleAvatar(child: Icon(Icons.menu_book)),
+        title: const Text('AI eBook Creator'),
+        subtitle: const Text('Create an eBook and download its PDF'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const EbookCreatorPage()),
+        ),
+      ),
+    ],
+  ),
+),
+const SizedBox(height: 16),
+const Text('Your projects',style:TextStyle(fontSize:18,fontWeight:FontWeight.bold)),
       if(loading) const Padding(padding:EdgeInsets.all(30),child:Center(child:CircularProgressIndicator())),
       if(error!=null) Card(child:Padding(padding:const EdgeInsets.all(16),child:Text(error!))),
       if(!loading&&error==null&&projects.isEmpty) const Padding(padding:EdgeInsets.symmetric(vertical:30),child:Center(child:Text('No projects yet. Start with New research.'))),
@@ -355,6 +383,463 @@ class _DashboardPageState extends State<DashboardPage> {
       const SizedBox(height:90),
     ])),
   );
+}
+
+
+
+class ProductHunterPage extends StatefulWidget {
+  const ProductHunterPage({super.key});
+
+  @override
+  State<ProductHunterPage> createState() => _ProductHunterPageState();
+}
+
+class _ProductHunterPageState extends State<ProductHunterPage> {
+  final niche = TextEditingController();
+  final audience = TextEditingController(text: 'All ages');
+  String market = 'USA and UK';
+  int count = 5;
+  bool busy = false;
+  Map<String, dynamic>? result;
+  String? error;
+
+  @override
+  void dispose() {
+    niche.dispose();
+    audience.dispose();
+    super.dispose();
+  }
+
+  Future<void> research() async {
+    if (niche.text.trim().length < 2) {
+      setState(() => error = 'Please enter a niche or product category.');
+      return;
+    }
+
+    setState(() {
+      busy = true;
+      error = null;
+      result = null;
+    });
+
+    try {
+      final response = await http.post(
+        Uri.parse('${AppConfig.apiBaseUrl}/studio/product-hunt'),
+        headers: await studioAuthHeaders(json: true),
+        body: jsonEncode({
+          'niche': niche.text.trim(),
+          'market': market,
+          'audience': audience.text.trim().isEmpty
+              ? 'All ages'
+              : audience.text.trim(),
+          'count': count,
+          'budget': 'Zero budget',
+        }),
+      ).timeout(const Duration(seconds: 180));
+
+      if (response.statusCode >= 300) {
+        throw Exception(response.body);
+      }
+
+      final data = jsonDecode(response.body);
+      if (data is! Map) throw Exception('Invalid research response.');
+
+      if (mounted) {
+        setState(() => result = Map<String, dynamic>.from(data));
+      }
+    } catch (e) {
+      if (mounted) setState(() => error = 'Research failed: $e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Widget resultText(String heading, dynamic value) {
+    if (value == null) return const SizedBox.shrink();
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(heading,
+                style: const TextStyle(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            SelectableText(
+              value is String
+                  ? value
+                  : const JsonEncoder.withIndent('  ').convert(value),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ideas = result?['ideas'];
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('AI Product Hunter')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const Text(
+            'Discover digital product opportunities',
+            style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: niche,
+            decoration: const InputDecoration(
+              labelText: 'Niche / product category',
+              hintText: 'Example: Christmas activity printables',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: audience,
+            decoration: const InputDecoration(
+              labelText: 'Target audience',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 12),
+          DropdownButtonFormField<String>(
+            value: market,
+            decoration: const InputDecoration(
+              labelText: 'Target market',
+              border: OutlineInputBorder(),
+            ),
+            items: const [
+              DropdownMenuItem(value: 'USA and UK', child: Text('USA + UK')),
+              DropdownMenuItem(value: 'USA', child: Text('USA')),
+              DropdownMenuItem(value: 'UK', child: Text('UK')),
+            ],
+            onChanged: (v) => setState(() => market = v ?? 'USA and UK'),
+          ),
+          const SizedBox(height: 12),
+          DropdownButtonFormField<int>(
+            value: count,
+            decoration: const InputDecoration(
+              labelText: 'Number of product ideas',
+              border: OutlineInputBorder(),
+            ),
+            items: [3, 5, 7, 10]
+                .map((v) => DropdownMenuItem(value: v, child: Text('$v ideas')))
+                .toList(),
+            onChanged: (v) => setState(() => count = v ?? 5),
+          ),
+          const SizedBox(height: 16),
+          FilledButton.icon(
+            onPressed: busy ? null : research,
+            icon: const Icon(Icons.search),
+            label: Text(busy ? 'Researching...' : 'Find Product Opportunities'),
+          ),
+          if (busy)
+            const Padding(
+              padding: EdgeInsets.all(20),
+              child: Center(child: CircularProgressIndicator()),
+            ),
+          if (error != null)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: SelectableText(error!),
+              ),
+            ),
+          if (result != null) ...[
+            const SizedBox(height: 18),
+            const Text(
+              'Research results',
+              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+            ),
+            resultText('Market overview', result!['market_overview']),
+            if (ideas is List)
+              ...ideas.asMap().entries.map((entry) {
+                final idea = entry.value;
+                if (idea is! Map) return const SizedBox.shrink();
+                return Card(
+                  child: ExpansionTile(
+                    leading: CircleAvatar(child: Text('${entry.key + 1}')),
+                    title: Text('${idea['name'] ?? 'Product idea'}'),
+                    subtitle: Text('${idea['product_type'] ?? ''}'),
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: SelectableText(
+                          const JsonEncoder.withIndent('  ').convert(idea),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              }),
+            resultText('Research method', result!['research_method']),
+            resultText(
+              'Validation checklist',
+              result!['validation_checklist'],
+            ),
+            resultText('Research notice', result!['research_notice']),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class EbookCreatorPage extends StatefulWidget {
+  const EbookCreatorPage({super.key});
+
+  @override
+  State<EbookCreatorPage> createState() => _EbookCreatorPageState();
+}
+
+class _EbookCreatorPageState extends State<EbookCreatorPage> {
+  final title = TextEditingController();
+  final topic = TextEditingController();
+  final audience = TextEditingController(text: 'General readers');
+  final language = TextEditingController(text: 'English');
+
+  int chapters = 8;
+  bool busy = false;
+  Map<String, dynamic>? result;
+  String? error;
+
+  @override
+  void dispose() {
+    title.dispose();
+    topic.dispose();
+    audience.dispose();
+    language.dispose();
+    super.dispose();
+  }
+
+  Future<void> createEbook() async {
+    if (title.text.trim().length < 2 || topic.text.trim().length < 5) {
+      setState(() => error = 'Enter a title and a topic of at least 5 characters.');
+      return;
+    }
+
+    if (language.text.trim().isEmpty) {
+      setState(() => error = 'Please enter the product language.');
+      return;
+    }
+
+    setState(() {
+      busy = true;
+      error = null;
+      result = null;
+    });
+
+    try {
+      final response = await http.post(
+        Uri.parse('${AppConfig.apiBaseUrl}/studio/ebook'),
+        headers: await studioAuthHeaders(json: true),
+        body: jsonEncode({
+          'title': title.text.trim(),
+          'topic': topic.text.trim(),
+          'audience': audience.text.trim().isEmpty
+              ? 'General readers'
+              : audience.text.trim(),
+          'language': language.text.trim(),
+          'chapters': chapters,
+        }),
+      ).timeout(const Duration(seconds: 300));
+
+      if (response.statusCode >= 300) {
+        throw Exception(response.body);
+      }
+
+      final data = jsonDecode(response.body);
+      if (data is! Map) throw Exception('Invalid eBook response.');
+
+      if (mounted) {
+        setState(() => result = Map<String, dynamic>.from(data));
+      }
+    } catch (e) {
+      if (mounted) setState(() => error = 'eBook creation failed: $e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> downloadEbook() async {
+    final ebookId = result?['ebook_id']?.toString();
+    final downloadPath = result?['pdf']?.toString();
+
+    if (ebookId == null ||
+        !RegExp(r'^[a-f0-9]{12}$').hasMatch(ebookId) ||
+        downloadPath == null ||
+        !downloadPath.startsWith('/studio/ebooks/')) {
+      throw Exception('Invalid eBook download information.');
+    }
+
+    final response = await http.get(
+      Uri.parse('${AppConfig.apiBaseUrl}$downloadPath'),
+      headers: await studioAuthHeaders(),
+    ).timeout(const Duration(seconds: 120));
+
+    if (response.statusCode != 200) {
+      throw Exception('PDF download failed: ${response.statusCode}');
+    }
+
+    final directory = await getApplicationDocumentsDirectory();
+    final file = File(
+      '${directory.path}/Digital_Product_eBook_$ebookId.pdf',
+    );
+
+    await file.writeAsBytes(response.bodyBytes, flush: true);
+
+    final opened = await OpenFilex.open(file.path);
+    if (opened.type != ResultType.done) {
+      throw Exception('PDF saved, but could not open: ${opened.message}');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('AI eBook Creator')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const Text(
+            'Create your digital eBook',
+            style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 14),
+          TextField(
+            controller: title,
+            decoration: const InputDecoration(
+              labelText: 'eBook title',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: topic,
+            minLines: 3,
+            maxLines: 8,
+            decoration: const InputDecoration(
+              labelText: 'Topic and detailed instructions',
+              hintText: 'Describe what the eBook should teach or contain...',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: audience,
+            decoration: const InputDecoration(
+              labelText: 'Target audience',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: language,
+            decoration: const InputDecoration(
+              labelText: 'Product language',
+              hintText: 'English, Urdu, Sindhi, Arabic...',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 12),
+          DropdownButtonFormField<int>(
+            value: chapters,
+            decoration: const InputDecoration(
+              labelText: 'Number of chapters',
+              border: OutlineInputBorder(),
+            ),
+            items: List.generate(13, (i) => i + 3)
+                .map((v) => DropdownMenuItem(
+                      value: v,
+                      child: Text('$v chapters'),
+                    ))
+                .toList(),
+            onChanged: (v) => setState(() => chapters = v ?? 8),
+          ),
+          const SizedBox(height: 16),
+          FilledButton.icon(
+            onPressed: busy ? null : createEbook,
+            icon: const Icon(Icons.auto_awesome),
+            label: Text(busy ? 'Creating eBook...' : 'Generate eBook'),
+          ),
+          if (busy)
+            const Padding(
+              padding: EdgeInsets.all(20),
+              child: Column(
+                children: [
+                  CircularProgressIndicator(),
+                  SizedBox(height: 10),
+                  Text('AI is writing and preparing your eBook PDF.'),
+                ],
+              ),
+            ),
+          if (error != null)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: SelectableText(error!),
+              ),
+            ),
+          if (result != null) ...[
+            const SizedBox(height: 18),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Icons.check_circle_outline, size: 32),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'eBook generated',
+                      style: TextStyle(
+                        fontSize: 19,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    SelectableText('${result!['title']}'),
+                    Text('Chapters: ${result!['chapters']}'),
+                    Text('Generation: ${result!['generation_mode']}'),
+                    const SizedBox(height: 12),
+                    FilledButton.icon(
+                      onPressed: busy
+                          ? null
+                          : () async {
+                              setState(() => busy = true);
+                              try {
+                                await downloadEbook();
+                              } catch (e) {
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text('$e')),
+                                  );
+                                }
+                              } finally {
+                                if (mounted) setState(() => busy = false);
+                              }
+                            },
+                      icon: const Icon(Icons.download),
+                      label: const Text('Download & Open PDF'),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      '${result!['message'] ?? 'Review your eBook before publishing.'}',
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }
 
 

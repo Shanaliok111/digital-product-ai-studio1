@@ -569,3 +569,348 @@ def assistant_chat(data: AssistantChatRequest):
             type(exc).__name__, getattr(exc, "code", None)
         )
         raise HTTPException(502, f"Gemini chat failed: {type(exc).__name__}")
+
+
+# Universal Digital Product Creator — structured draft generation
+class ProductCreateRequest(BaseModel):
+    title: str = Field(min_length=2, max_length=180)
+    product_type: str = Field(min_length=2, max_length=50)
+    topic: str = Field(min_length=5, max_length=3000)
+    audience: str = Field(default="General audience", max_length=300)
+    language: str = Field(default="English", max_length=60)
+    page_count: int = Field(default=10, ge=3, le=30)
+
+
+class ProductApprovalRequest(BaseModel):
+    approved: bool
+
+
+
+
+PRODUCT_TYPES = {
+    "ebook": "eBook",
+    "activity_book": "Printable Activity Book",
+    "coloring_book": "Coloring Book",
+    "puzzle_book": "Puzzle and Game Book",
+    "workbook": "Workbook",
+    "planner": "Planner",
+    "journal": "Journal",
+    "flashcards": "Flashcards",
+    "greeting_cards": "Greeting Cards",
+    "business_templates": "Business Templates",
+    "worksheets": "Educational Worksheets",
+    "digital_bundle": "Digital Product Bundle",
+}
+
+
+@router.post("/product-create")
+def create_digital_product(data: ProductCreateRequest):
+    product_type = data.product_type.strip().lower()
+    if product_type not in PRODUCT_TYPES:
+        raise HTTPException(
+            400,
+            "Unsupported product type. Choose one of: "
+            + ", ".join(PRODUCT_TYPES.keys())
+        )
+
+    product_name = PRODUCT_TYPES[product_type]
+
+    prompt = f"""
+Create an original, useful digital product draft.
+
+PRODUCT TYPE: {product_name}
+TITLE: {data.title}
+TOPIC: {data.topic}
+TARGET AUDIENCE: {data.audience}
+LANGUAGE: {data.language}
+REQUIRED PAGE/SECTION COUNT: {data.page_count}
+
+Return valid JSON only, using this exact structure:
+{{
+  "title": "...",
+  "subtitle": "...",
+  "description": "...",
+  "product_type": "{product_type}",
+  "pages": [
+    {{
+      "heading": "...",
+      "page_type": "...",
+      "instructions": "...",
+      "content": "...",
+      "items": ["..."]
+    }}
+  ],
+  "quality_notes": ["..."],
+  "fact_check_notes": ["..."]
+}}
+
+Create exactly {data.page_count} pages/sections.
+Make every page useful and specific to the selected product type.
+Do not repeat generic filler across pages.
+Use the requested language.
+For activity, puzzle, worksheet and flashcard products, write clear
+questions, tasks and answer information where appropriate.
+For planners and journals, create practical prompts and usable sections.
+For coloring books, describe a distinct illustration brief for each page;
+do not claim that text descriptions are finished drawings.
+For greeting cards, create distinct front and inside message concepts.
+For business templates, include usable fields and clear placeholders.
+For bundles, describe each distinct included asset.
+Do not claim that a printable grid, illustration, chart or visual asset
+has been rendered unless it is actually included in the returned data.
+Clearly identify any content that requires human review.
+"""
+
+    result = ask_ai(prompt, 12000)
+
+    if not isinstance(result, dict):
+        raise HTTPException(502, "AI returned an invalid product draft")
+
+    pages = result.get("pages")
+    if not isinstance(pages, list) or len(pages) != data.page_count:
+        raise HTTPException(
+            502,
+            f"AI must return exactly {data.page_count} pages/sections."
+        )
+
+    for index, page in enumerate(pages, 1):
+        if not isinstance(page, dict):
+            raise HTTPException(502, f"Page {index} has an invalid format")
+
+        heading = page.get("heading")
+        content = page.get("content")
+        if not isinstance(heading, str) or not heading.strip():
+            raise HTTPException(502, f"Page {index} has no heading")
+        if not isinstance(content, str) or len(content.strip()) < 20:
+            raise HTTPException(502, f"Page {index} has incomplete content")
+
+        for field in ("instructions", "page_type"):
+            if not isinstance(page.get(field), str):
+                raise HTTPException(
+                    502, f"Page {index} is missing {field}"
+                )
+
+        if not isinstance(page.get("items", []), list):
+            raise HTTPException(502, f"Page {index} items must be a list")
+
+    for field in ("title", "description", "subtitle"):
+        if not isinstance(result.get(field), str) or not result[field].strip():
+            raise HTTPException(502, f"Product draft is missing {field}")
+
+    result["product_type"] = product_type
+    result["market"] = "USA and UK"
+    result["approval_status"] = "pending"
+    result["approved_at"] = None
+    result["audience"] = data.audience
+    result["language"] = data.language
+    result["approval_required"] = True
+    result["generation_mode"] = "ai_structured_draft"
+    result["pdf_ready"] = False
+    result["review_notice"] = (
+        "This is a structured AI draft. Review its content and visual assets "
+        "before publishing. PDF layout and printable artwork are a separate step."
+    )
+
+    draft_id = uuid.uuid4().hex[:12]
+    draft_path = EXPORTS / f"product_draft_{draft_id}.json"
+    draft_path.write_text(
+        json.dumps(result, ensure_ascii=False, indent=2),
+        encoding="utf-8"
+    )
+
+    return {
+        "status": "success",
+        "draft_id": draft_id,
+        "title": result["title"],
+        "product_type": product_type,
+        "pages": len(pages),
+        "content_file": draft_path.name,
+        "pdf_ready": False,
+        "approval_required": True,
+        "draft": result,
+        "message": "Structured draft generated. Review before PDF production."
+    }
+
+
+# Universal Creator: explicit approval, PDF export and secure download.
+
+def _get_product_draft(draft_id: str):
+    if not re.fullmatch(r"[a-f0-9]{12}", draft_id):
+        raise HTTPException(404, "Product draft not found")
+
+    path = EXPORTS / f"product_draft_{draft_id}.json"
+    if not path.is_file():
+        raise HTTPException(404, "Product draft not found")
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raise HTTPException(500, "Product draft could not be read")
+
+    if not isinstance(data, dict):
+        raise HTTPException(500, "Product draft has an invalid format")
+
+    return path, data
+
+
+@router.post("/product-create/{draft_id}/approval")
+def approve_product_draft(draft_id: str, data: ProductApprovalRequest):
+    path, draft = _get_product_draft(draft_id)
+
+    if data.approved:
+        draft["approval_status"] = "approved"
+        draft["approved_at"] = datetime.now(timezone.utc).isoformat()
+        message = "Draft approved. PDF export is now available."
+    else:
+        draft["approval_status"] = "rejected"
+        draft["approved_at"] = None
+        draft["pdf_ready"] = False
+        draft["pdf_file"] = None
+
+        old_pdf = EXPORTS / f"product_draft_{draft_id}_letter.pdf"
+        old_a4 = EXPORTS / f"product_draft_{draft_id}_a4.pdf"
+        for old_file in (old_pdf, old_a4):
+            if old_file.exists():
+                old_file.unlink()
+
+        message = "Approval declined. PDF export is locked."
+
+    path.write_text(
+        json.dumps(draft, ensure_ascii=False, indent=2),
+        encoding="utf-8"
+    )
+
+    return {
+        "draft_id": draft_id,
+        "approval_status": draft["approval_status"],
+        "approved_at": draft["approved_at"],
+        "pdf_ready": draft.get("pdf_ready", False),
+        "message": message
+    }
+
+
+@router.post("/product-create/{draft_id}/export/pdf")
+def export_product_pdf(draft_id: str, size: str = "letter"):
+    path, draft = _get_product_draft(draft_id)
+
+    if draft.get("approval_status") != "approved":
+        raise HTTPException(
+            403,
+            "Explicit approval is required before PDF export."
+        )
+
+    chosen_size = size.lower()
+    if chosen_size not in ("letter", "a4"):
+        raise HTTPException(400, "PDF size must be letter or a4")
+
+    pages = draft.get("pages")
+    if not isinstance(pages, list) or not pages:
+        raise HTTPException(400, "Product draft has no pages")
+
+    lines = [
+        f"# {draft.get('title', 'Digital Product')}",
+        "",
+        str(draft.get("subtitle", "")),
+        "",
+        str(draft.get("description", "")),
+        ""
+    ]
+
+    for index, page in enumerate(pages, 1):
+        if not isinstance(page, dict):
+            raise HTTPException(400, f"Invalid content on page {index}")
+
+        lines.extend([
+            f"## {page.get('heading', f'Section {index}')}",
+            "",
+            f"**Section type:** {page.get('page_type', 'Content')}",
+            "",
+            str(page.get("instructions", "")),
+            "",
+            str(page.get("content", "")),
+            ""
+        ])
+
+        items = page.get("items", [])
+        if isinstance(items, list):
+            for item in items:
+                lines.append(f"- {item}")
+            lines.append("")
+
+    lines.extend([
+        "## Quality review",
+        ""
+    ])
+
+    for note in draft.get("quality_notes", []):
+        lines.append(f"- {note}")
+
+    lines.extend(["", "## Fact-check notes", ""])
+
+    for note in draft.get("fact_check_notes", []):
+        lines.append(f"- {note}")
+
+    output = EXPORTS / f"product_draft_{draft_id}_{chosen_size}.pdf"
+
+    try:
+        from .printable import build_ai_product_pdf
+
+        page_count = build_ai_product_pdf(
+            output,
+            draft.get("title", "Digital Product"),
+            draft.get("market", "USA and UK"),
+            chosen_size,
+            "\n".join(lines)
+        )
+    except Exception:
+        logger.exception("Universal product PDF export failed")
+        raise HTTPException(500, "PDF generation failed. Review the draft and try again.")
+
+    draft["pdf_ready"] = True
+    draft["pdf_file"] = output.name
+    draft["pdf_size"] = chosen_size
+    draft["pdf_pages"] = page_count
+    draft["exported_at"] = datetime.now(timezone.utc).isoformat()
+
+    path.write_text(
+        json.dumps(draft, ensure_ascii=False, indent=2),
+        encoding="utf-8"
+    )
+
+    return {
+        "status": "success",
+        "draft_id": draft_id,
+        "approval_status": draft["approval_status"],
+        "pdf_ready": True,
+        "size": chosen_size,
+        "pages": page_count,
+        "download_url": f"/studio/product-create/{draft_id}/download/pdf?size={chosen_size}",
+        "message": "Approved digital product PDF generated."
+    }
+
+
+@router.get("/product-create/{draft_id}/download/pdf")
+def download_product_pdf(draft_id: str, size: str = "letter"):
+    _, draft = _get_product_draft(draft_id)
+
+    if draft.get("approval_status") != "approved":
+        raise HTTPException(403, "Approval is required before PDF download.")
+
+    chosen_size = size.lower()
+    if chosen_size not in ("letter", "a4"):
+        raise HTTPException(400, "PDF size must be letter or a4")
+
+    filename = f"product_draft_{draft_id}_{chosen_size}.pdf"
+    output = EXPORTS / filename
+
+    if not draft.get("pdf_ready") or draft.get("pdf_file") != filename:
+        raise HTTPException(404, "Export the approved PDF first.")
+
+    if not output.is_file():
+        raise HTTPException(404, "PDF file not found. Export it again.")
+
+    return FileResponse(
+        str(output),
+        media_type="application/pdf",
+        filename=f"digital_product_{draft_id}_{chosen_size}.pdf"
+    )

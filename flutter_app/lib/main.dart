@@ -3047,7 +3047,8 @@ class _AIChatPageState extends State<AIChatPage> {
                   const SizedBox(width: 8),
                   IconButton.filled(
                     onPressed: _busy || _restoring ? null : _send,
-                    icon: const Icon(Icons.send),
+                    tooltip: 'Send message',
+                    icon: const Icon(Icons.arrow_upward),
                   ),
                 ],
               ),

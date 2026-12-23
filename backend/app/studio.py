@@ -212,6 +212,81 @@ def build_local_ebook(data):
         "disclaimer": "This is a locally generated starter template."
     }
 
+def _build_ebook_pdf(book: dict, ebook_id: str, fallback_title: str):
+    filename = f"ebook_{ebook_id}.pdf"
+    pdf_path = EXPORTS / filename
+    if pdf_path.is_symlink() or pdf_path.resolve().parent != EXPORTS.resolve():
+        raise HTTPException(400, "Unsafe eBook PDF path")
+
+    styles = getSampleStyleSheet()
+    styles.add(ParagraphStyle(
+        name="BookTitle", parent=styles["Title"],
+        fontSize=25, leading=32, textColor=colors.HexColor("#14532D"),
+        alignment=1, spaceAfter=22
+    ))
+    styles.add(ParagraphStyle(
+        name="BookHeading", parent=styles["Heading1"],
+        fontSize=17, leading=23, textColor=colors.HexColor("#166534"),
+        spaceBefore=12, spaceAfter=14
+    ))
+    styles.add(ParagraphStyle(
+        name="BookText", parent=styles["BodyText"],
+        fontSize=10.5, leading=16, spaceAfter=10
+    ))
+
+    story = [
+        Spacer(1, 1.3 * inch),
+        Paragraph(escape(str(book.get("title", fallback_title))), styles["BookTitle"]),
+        Paragraph(escape(str(book.get("subtitle", ""))), styles["Heading2"]),
+        Spacer(1, 0.4 * inch),
+        Paragraph("DIGITAL EMPIRE", styles["Heading2"]),
+        PageBreak(),
+        Paragraph("Contents", styles["BookHeading"])
+    ]
+
+    for i, chapter in enumerate(book["chapters"], 1):
+        heading = str(chapter.get("heading", f"Chapter {i}"))
+        story.append(Paragraph(f"{i}. {escape(heading)}", styles["BookText"]))
+
+    story.append(PageBreak())
+    story.append(Paragraph("Introduction", styles["BookHeading"]))
+    story.append(Paragraph(
+        escape(str(book.get("introduction", ""))).replace("\\n", "<br/>"),
+        styles["BookText"]
+    ))
+
+    for i, chapter in enumerate(book["chapters"], 1):
+        story.append(PageBreak())
+        story.append(Paragraph(
+            f"Chapter {i}: {escape(str(chapter.get('heading', '')))}",
+            styles["BookHeading"]
+        ))
+        for paragraph in str(chapter.get("content", "")).splitlines():
+            if paragraph.strip():
+                story.append(Paragraph(escape(paragraph), styles["BookText"]))
+
+    story.append(PageBreak())
+    story.append(Paragraph("Conclusion", styles["BookHeading"]))
+    story.append(Paragraph(
+        escape(str(book.get("conclusion", ""))).replace("\\n", "<br/>"),
+        styles["BookText"]
+    ))
+    story.append(Spacer(1, 20))
+    story.append(Paragraph("Key Takeaways", styles["BookHeading"]))
+    for item in book.get("key_takeaways", []):
+        story.append(Paragraph("• " + escape(str(item)), styles["BookText"]))
+
+    doc = SimpleDocTemplate(
+        str(pdf_path), pagesize=letter,
+        rightMargin=55, leftMargin=55,
+        topMargin=55, bottomMargin=55,
+        title=str(book.get("title") or fallback_title),
+        author="Digital Empire"
+    )
+    doc.build(story)
+    return filename
+
+
 @router.post("/ebook")
 def create_ebook(data: EbookRequest):
     prompt = f"""
@@ -239,7 +314,7 @@ Return JSON:
 
 Create exactly {data.chapters} substantive chapters.
 Use practical explanations and examples.
-Avoid filler, repetition and unsupported claims.
+Write every user-facing part—including title, headings, descriptions, chapters, examples, takeaways and disclaimers—in the requested language and writing script. Keep JSON keys in English exactly as required by the schema. Avoid filler, repetition and unsupported claims.
 Make the content original and suitable for a paid digital product.
 """
     book = ask_ai(prompt, 12000)
@@ -272,87 +347,16 @@ Make the content original and suitable for a paid digital product.
         raise HTTPException(502, "AI eBook key takeaways are invalid")
 
     generation_mode = "ai"
-
     ebook_id = uuid.uuid4().hex[:12]
-    filename = f"ebook_{ebook_id}.pdf"
-    pdf_path = EXPORTS / filename
-
-    styles = getSampleStyleSheet()
-    styles.add(ParagraphStyle(
-        name="BookTitle", parent=styles["Title"],
-        fontSize=25, leading=32, textColor=colors.HexColor("#14532D"),
-        alignment=1, spaceAfter=22
-    ))
-    styles.add(ParagraphStyle(
-        name="BookHeading", parent=styles["Heading1"],
-        fontSize=17, leading=23, textColor=colors.HexColor("#166534"),
-        spaceBefore=12, spaceAfter=14
-    ))
-    styles.add(ParagraphStyle(
-        name="BookText", parent=styles["BodyText"],
-        fontSize=10.5, leading=16, spaceAfter=10
-    ))
-
-    story = [
-        Spacer(1, 1.3 * inch),
-        Paragraph(escape(str(book.get("title", data.title))), styles["BookTitle"]),
-        Paragraph(escape(str(book.get("subtitle", "")), ), styles["Heading2"]),
-        Spacer(1, 0.4 * inch),
-        Paragraph("DIGITAL EMPIRE", styles["Heading2"]),
-        PageBreak(),
-        Paragraph("Contents", styles["BookHeading"])
-    ]
-
-    for i, chapter in enumerate(book["chapters"], 1):
-        heading = str(chapter.get("heading", f"Chapter {i}"))
-        story.append(Paragraph(
-            f"{i}. {escape(heading)}", styles["BookText"]
-        ))
-
-    story.append(PageBreak())
-    story.append(Paragraph("Introduction", styles["BookHeading"]))
-    story.append(Paragraph(
-        escape(str(book.get("introduction", ""))).replace("\n", "<br/>"),
-        styles["BookText"]
-    ))
-
-    for i, chapter in enumerate(book["chapters"], 1):
-        story.append(PageBreak())
-        story.append(Paragraph(
-            f"Chapter {i}: {escape(str(chapter.get('heading', '')))}",
-            styles["BookHeading"]
-        ))
-        content = str(chapter.get("content", ""))
-        for paragraph in content.split("\n"):
-            if paragraph.strip():
-                story.append(Paragraph(
-                    escape(paragraph), styles["BookText"]
-                ))
-
-    story.append(PageBreak())
-    story.append(Paragraph("Conclusion", styles["BookHeading"]))
-    story.append(Paragraph(
-        escape(str(book.get("conclusion", ""))).replace("\n", "<br/>"),
-        styles["BookText"]
-    ))
-
-    story.append(Spacer(1, 20))
-    story.append(Paragraph("Key Takeaways", styles["BookHeading"]))
-    for item in book.get("key_takeaways", []):
-        story.append(Paragraph(
-            "• " + escape(str(item)), styles["BookText"]
-        ))
-
-    doc = SimpleDocTemplate(
-        str(pdf_path), pagesize=letter,
-        rightMargin=55, leftMargin=55,
-        topMargin=55, bottomMargin=55,
-        title=data.title, author="Digital Empire"
-    )
-    doc.build(story)
-
-    # Save editable structured book content
     json_path = EXPORTS / f"ebook_{ebook_id}.json"
+
+    book["approval_status"] = "pending"
+    book["approval_required"] = True
+    book["created_at"] = datetime.now(timezone.utc).isoformat()
+    book["requested_language"] = data.language
+    book["requested_audience"] = data.audience
+    book["pdf_file"] = None
+
     json_path.write_text(
         json.dumps(book, ensure_ascii=False, indent=2),
         encoding="utf-8"
@@ -363,11 +367,12 @@ Make the content original and suitable for a paid digital product.
         "ebook_id": ebook_id,
         "title": book.get("title", data.title),
         "chapters": len(book["chapters"]),
-        "pdf": f"/studio/ebooks/{ebook_id}/download",
-        "content_file": json_path.name,
-        "generation_mode": generation_mode,
+        "approval_status": "pending",
         "approval_required": True,
-        "message": "Review the eBook before publishing."
+        "review_url": f"/studio/ebooks/{ebook_id}",
+        "content": book,
+        "generation_mode": generation_mode,
+        "message": "eBook saved for your review. Approve it to generate the PDF."
     }
 
 
@@ -376,9 +381,27 @@ def download_ebook(ebook_id: str):
     if not re.fullmatch(r"[a-f0-9]{12}", ebook_id):
         raise HTTPException(400, "Invalid eBook ID")
 
-    path = EXPORTS / f"ebook_{ebook_id}.pdf"
-    if not path.is_file():
-        raise HTTPException(404, "eBook PDF not found")
+    json_path = EXPORTS / f"ebook_{ebook_id}.json"
+    if (json_path.is_symlink() or not json_path.is_file()
+            or json_path.resolve().parent != EXPORTS.resolve()):
+        raise HTTPException(404, "eBook record not found")
+
+    try:
+        record = json.loads(json_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raise HTTPException(500, "eBook record could not be read")
+
+    # Older eBooks without an approval field remain downloadable.
+    approval = str(record.get("approval_status", "approved")).lower()
+    if approval != "approved":
+        raise HTTPException(403, "eBook must be approved before downloading")
+
+    filename = f"ebook_{ebook_id}.pdf"
+    path = EXPORTS / filename
+    if (path.is_symlink() or not path.is_file()
+            or path.resolve().parent != EXPORTS.resolve()
+            or record.get("pdf_file", filename) != filename):
+        raise HTTPException(404, "Approved eBook PDF not found")
 
     return FileResponse(
         path,
@@ -391,8 +414,92 @@ def download_ebook(ebook_id: str):
 # Guided chat intake. This is rule-based; it does not claim to be AI.
 class ChatGuideRequest(BaseModel):
     step: str = "start"
-    message: str = Field(min_length=1, max_length=1500)
+    message: str = Field(min_length=1, max_length=50000)
     context: dict = Field(default_factory=dict)
+
+
+
+@router.get("/products")
+def list_saved_products():
+    """List existing eBooks and Universal Creator drafts without exposing content."""
+    items = []
+
+    for path in EXPORTS.glob("ebook_*.json"):
+        match = re.fullmatch(r"ebook_([a-f0-9]{12})\.json", path.name)
+        if not match or path.is_symlink() or path.resolve().parent != EXPORTS.resolve():
+            continue
+        ebook_id = match.group(1)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                continue
+            pdf = EXPORTS / f"ebook_{ebook_id}.pdf"
+            approval = str(data.get("approval_status", "approved")).lower()
+            pdf_ready = (
+                approval == "approved"
+                and pdf.is_file()
+                and not pdf.is_symlink()
+                and pdf.resolve().parent == EXPORTS.resolve()
+                and data.get("pdf_file", pdf.name) == pdf.name
+            )
+            status = (
+                "ready" if pdf_ready else
+                approval if approval in ("pending", "rejected") else
+                "approved"
+            )
+            items.append({
+                "id": ebook_id,
+                "title": str(data.get("title") or "Untitled eBook"),
+                "type": "ebook",
+                "status": status,
+                "approval_status": approval,
+                "chapters": len(data.get("chapters", [])) if isinstance(data.get("chapters"), list) else 0,
+                "created_at": str(data.get("created_at") or datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat()),
+                "review_url": f"/studio/ebooks/{ebook_id}",
+                "download_url": f"/studio/ebooks/{ebook_id}/download" if pdf_ready else None,
+                "available_sizes": [],
+                "download_urls": {},
+            })
+        except (OSError, json.JSONDecodeError, ValueError):
+            continue
+
+    for path in EXPORTS.glob("product_draft_*.json"):
+        match = re.fullmatch(r"product_draft_([a-f0-9]{12})\.json", path.name)
+        if not match or path.is_symlink() or path.resolve().parent != EXPORTS.resolve():
+            continue
+        draft_id = match.group(1)
+        try:
+            draft = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(draft, dict):
+                continue
+            approval = str(draft.get("approval_status", "pending")).lower()
+            urls = {}
+            sizes = []
+            if approval == "approved" and draft.get("pdf_ready") is True:
+                for size in ("letter", "a4"):
+                    filename = f"product_draft_{draft_id}_{size}.pdf"
+                    pdf = EXPORTS / filename
+                    if draft.get("pdf_file") == filename and pdf.is_file():
+                        sizes.append(size)
+                        urls[size] = f"/studio/product-create/{draft_id}/download/pdf?size={size}"
+
+            items.append({
+                "id": draft_id,
+                "title": str(draft.get("title") or "Untitled Product"),
+                "type": str(draft.get("product_type") or "digital_product"),
+                "status": "ready" if sizes else approval,
+                "approval_status": approval,
+                "pages": len(draft.get("pages", [])) if isinstance(draft.get("pages"), list) else 0,
+                "created_at": datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(),
+                "download_url": None,
+                "available_sizes": sizes,
+                "download_urls": urls,
+            })
+        except (OSError, json.JSONDecodeError, ValueError):
+            continue
+
+    items.sort(key=lambda item: item.get("created_at", ""), reverse=True)
+    return {"items": items}
 
 
 @router.post("/chat")
@@ -401,9 +508,22 @@ def guided_chat(data: ChatGuideRequest):
     message = data.message.strip()
     context = dict(data.context or {})
 
+    lang = str(context.get("ui_language", "en")).lower().split("-")[0]
+    if re.search(r"\b(kya|kaise|kis|chahte|bataein|batao|mujhe|hai|hain)\b", message.lower()):
+        lang = "roman"
+    translations = {
+        "en": ["What digital product would you like to create?", "Which market: USA, UK or both?", "Choose product type: ebook, printable, planner, workbook or bundle.", "Who is the target audience?", "Which language should the product use?", "Your details are ready. Review:", "After approval, a project will be created. No product file yet.", "Approval received. The project can now be created.", "No project was created.", "Please select Approve or Cancel."],
+        "roman": ["Aap kis digital product ka idea banana chahte hain?", "Aap kis market ko target karna chahte hain: USA, UK ya dono?", "Product ki type kya hogi: ebook, printable, planner, workbook ya bundle?", "Is product ko kaun khareedega? Apni audience batayein.", "Product kis zaban mein banana hai?", "Aapki details tayyar hain. Review karein:", "Approve karne par project create hoga. Abhi product file generate nahi hogi.", "Approval mil gaya. Project create kiya ja sakta hai.", "Theek hai. Project create nahi kiya gaya.", "Approve ya Cancel select karein."],
+        "ur": ["آپ کون سی ڈیجیٹل پروڈکٹ بنانا چاہتے ہیں؟", "آپ کس مارکیٹ کو ہدف بنانا چاہتے ہیں: امریکہ، برطانیہ یا دونوں؟", "پروڈکٹ کی قسم منتخب کریں: ای بک، پرنٹ ایبل، پلانر، ورک بک یا بنڈل۔", "اس پروڈکٹ کے خریدار کون ہوں گے؟", "پروڈکٹ کس زبان میں بنانی ہے؟", "آپ کی تفصیلات تیار ہیں۔ جائزہ لیں:", "منظوری کے بعد پروجیکٹ بنے گا، ابھی فائل نہیں بنے گی۔", "منظوری مل گئی۔ پروجیکٹ بنایا جا سکتا ہے۔", "کوئی پروجیکٹ نہیں بنایا گیا۔", "Approve یا Cancel منتخب کریں۔"],
+        "sd": ["توهان ڪهڙي ڊجيٽل پراڊڪٽ ٺاهڻ چاهيو ٿا؟", "ڪهڙي مارڪيٽ: USA، UK يا ٻئي؟", "پراڊڪٽ جو قسم چونڊيو: اي بڪ، پرنٽ ايبل، پلانر، ورڪ بڪ يا بنڊل.", "هن پراڊڪٽ جا خريدار ڪير هوندا؟", "پراڊڪٽ ڪهڙي ٻوليءَ ۾ ٺاهڻي آهي؟", "توهان جا تفصيل تيار آهن. جائزو وٺو:", "منظوري کان پوءِ پروجيڪٽ ٺهندو، فائل هاڻي نه ٺهندي.", "منظوري ملي وئي. پروجيڪٽ ٺاهي سگهجي ٿو.", "ڪو پروجيڪٽ نه ٺاهيو ويو.", "Approve يا Cancel چونڊيو."],
+        "ar": ["ما المنتج الرقمي الذي تريد إنشاءه؟", "ما السوق المستهدف: الولايات المتحدة أم المملكة المتحدة أم كلاهما؟", "اختر نوع المنتج: كتاب إلكتروني أو ملف للطباعة أو مخطط أو كراسة عمل أو حزمة.", "من هم المشترون المستهدفون؟", "ما لغة المنتج المطلوبة؟", "التفاصيل جاهزة. يرجى المراجعة:", "بعد الموافقة سيتم إنشاء المشروع، ولن يُنشأ الملف الآن.", "تمت الموافقة. يمكن إنشاء المشروع الآن.", "لم يتم إنشاء أي مشروع.", "يرجى اختيار Approve أو Cancel."]
+    }
+    t = translations.get(lang, translations["en"])
+
+
     if step == "start":
         return {
-            "reply": "Aap kis digital product ka idea banana chahte hain? Misal: Christmas activity book, ebook, planner ya printable.",
+            "reply": t[0],
             "next_step": "idea",
             "context": context,
             "ready_for_review": False
@@ -412,7 +532,7 @@ def guided_chat(data: ChatGuideRequest):
     if step == "idea":
         context["idea"] = message
         return {
-            "reply": "Aap kis market ko target karna chahte hain: USA, UK ya dono?",
+            "reply": t[1],
             "next_step": "market",
             "choices": ["USA", "UK", "Both"],
             "context": context,
@@ -420,15 +540,17 @@ def guided_chat(data: ChatGuideRequest):
         }
 
     if step == "market":
-        value = message.lower()
-        if "both" in value or ("usa" in value and "uk" in value):
+        value = message.casefold()
+        both_terms = ["both", "dono", "دونوں", "ٻئي", "كلاهما", "امریکہ اور برطانیہ", "usa and uk"]
+        uk_terms = ["uk", "britain", "british", "برطانیہ", "انگلینڈ", "برطانيا", "المملكة المتحدة", "بريطانيا"]
+        if any(term in value for term in both_terms) or ("usa" in value and "uk" in value):
             context["market"] = "Both"
-        elif "uk" in value:
+        elif any(term in value for term in uk_terms):
             context["market"] = "UK"
         else:
             context["market"] = "USA"
         return {
-            "reply": "Product ki type kya hogi: ebook, printable, planner, workbook ya bundle?",
+            "reply": t[2],
             "next_step": "product_type",
             "choices": ["ebook", "printable", "planner", "workbook", "bundle"],
             "context": context,
@@ -436,12 +558,22 @@ def guided_chat(data: ChatGuideRequest):
         }
 
     if step == "product_type":
-        value = message.lower()
-        allowed = ["ebook", "printable", "planner", "workbook", "bundle"]
-        selected = next((x for x in allowed if x in value), None)
+        value = message.casefold()
+        type_aliases = {
+            "ebook": ["ebook", "e-book", "ای بک", "ای بُک", "ڪتاب", "كتاب", "کتاب"],
+            "printable": ["printable", "print", "پرنٹ ایبل", "پرنٹ", "پرنٽ ايبل", "قابل للطباعة"],
+            "planner": ["planner", "planning", "پلانر", "منصوبه", "مخطط"],
+            "workbook": ["workbook", "worksheet", "ورک بک", "ورک بک", "ڪم جو ڪتاب", "كراسة عمل"],
+            "bundle": ["bundle", "بندل", "بنڈل", "بنڊل", "حزمة", "مجموعة"],
+        }
+        selected = next(
+            (kind for kind, terms in type_aliases.items()
+             if any(term in value for term in terms)),
+            None,
+        )
         context["product_type"] = selected or "printable"
         return {
-            "reply": "Is product ko kaun khareedega? Apna target buyer ya audience batayein. Misal: parents, teachers, children ya adults.",
+            "reply": t[3],
             "next_step": "audience",
             "context": context,
             "ready_for_review": False
@@ -450,7 +582,7 @@ def guided_chat(data: ChatGuideRequest):
     if step == "audience":
         context["audience"] = message
         return {
-            "reply": "Product kis zaban mein banana hai? Misal: English, Urdu ya Roman Urdu.",
+            "reply": t[4],
             "next_step": "language",
             "context": context,
             "ready_for_review": False
@@ -458,25 +590,36 @@ def guided_chat(data: ChatGuideRequest):
 
     if step == "language":
         context["language"] = message
+        labels = {
+            "en": ["Idea", "Market", "Product type", "Audience", "Output language"],
+            "roman": ["Idea", "Market", "Product ki type", "Audience", "Product ki zaban"],
+            "ur": ["آئیڈیا", "مارکیٹ", "پروڈکٹ کی قسم", "خریدار", "پروڈکٹ کی زبان"],
+            "sd": ["خيال", "مارڪيٽ", "پراڊڪٽ جو قسم", "خريدار", "پراڊڪٽ جي ٻولي"],
+            "ar": ["الفكرة", "السوق", "نوع المنتج", "الجمهور", "لغة المنتج"],
+        }
+        labels_for_lang = labels.get(lang, labels["en"])
         summary = (
-            f"Idea: {context.get('idea', '')}\n"
-            f"Market: {context.get('market', 'USA')}\n"
-            f"Product type: {context.get('product_type', 'printable')}\n"
-            f"Audience: {context.get('audience', '')}\n"
-            f"Output language: {context['language']}"
+            f"{labels_for_lang[0]}: {context.get('idea', '')}\n"
+            f"{labels_for_lang[1]}: {context.get('market', 'USA')}\n"
+            f"{labels_for_lang[2]}: {context.get('product_type', 'printable')}\n"
+            f"{labels_for_lang[3]}: {context.get('audience', '')}\n"
+            f"{labels_for_lang[4]}: {context['language']}"
         )
         return {
-            "reply": "Aapki details tayyar hain. Review karein:\n" + summary +
-                     "\n\nApprove karne par project create hoga. Abhi product file generate nahi hogi.",
+            "reply": t[5] + "\n" + summary + "\n\n" + t[6],
             "next_step": "review",
             "context": context,
             "ready_for_review": True
         }
 
     if step == "review":
-        if message.lower() in ("approve", "approved", "yes", "haan", "han"):
+        if message.casefold().strip() in (
+            "approve", "approved", "yes", "haan", "han", "ji haan",
+            "منظور", "ہاں", "جی ہاں", "ها", "هاں", "منظوري",
+            "نعم", "موافق", "موافقة",
+        ):
             return {
-                "reply": "Approval mil gaya. App ab existing project workflow mein project create kar sakti hai.",
+                "reply": t[7],
                 "approved": True,
                 "project_payload": {
                     "name": context.get("idea", "New digital product")[:120],
@@ -487,15 +630,18 @@ def guided_chat(data: ChatGuideRequest):
                 },
                 "context": context
             }
-        if message.lower() in ("cancel", "no", "nahin", "nahi"):
+        if message.casefold().strip() in (
+            "cancel", "no", "nahin", "nahi", "نہیں", "منسوخ",
+            "نه", "منسوخي", "لا", "إلغاء", "الغاء",
+        ):
             return {
-                "reply": "Theek hai. Project create nahi kiya gaya.",
+                "reply": t[8],
                 "approved": False,
                 "cancelled": True,
                 "context": {}
             }
         return {
-            "reply": "Approve ya Cancel select karein.",
+            "reply": t[9],
             "next_step": "review",
             "context": context,
             "ready_for_review": True
@@ -585,6 +731,90 @@ class ProductApprovalRequest(BaseModel):
     approved: bool
 
 
+@router.get("/ebooks/{ebook_id}")
+def get_ebook_for_review(ebook_id: str):
+    if not re.fullmatch(r"[a-f0-9]{12}", ebook_id):
+        raise HTTPException(400, "Invalid eBook ID")
+
+    path = EXPORTS / f"ebook_{ebook_id}.json"
+    if path.is_symlink() or not path.is_file() or path.resolve().parent != EXPORTS.resolve():
+        raise HTTPException(404, "eBook not found")
+
+    try:
+        book = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raise HTTPException(500, "eBook record could not be read")
+
+    if not isinstance(book, dict):
+        raise HTTPException(500, "Invalid eBook record")
+
+    book.setdefault("approval_status", "approved")
+    return {"ebook_id": ebook_id, "book": book}
+
+
+@router.post("/ebooks/{ebook_id}/approval")
+def approve_ebook(ebook_id: str, data: ProductApprovalRequest):
+    if not re.fullmatch(r"[a-f0-9]{12}", ebook_id):
+        raise HTTPException(400, "Invalid eBook ID")
+
+    json_path = EXPORTS / f"ebook_{ebook_id}.json"
+    if (json_path.is_symlink() or not json_path.is_file()
+            or json_path.resolve().parent != EXPORTS.resolve()):
+        raise HTTPException(404, "eBook not found")
+
+    try:
+        book = json.loads(json_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raise HTTPException(500, "eBook record could not be read")
+
+    if not isinstance(book, dict) or not isinstance(book.get("chapters"), list):
+        raise HTTPException(500, "Invalid eBook content")
+
+    pdf_path = EXPORTS / f"ebook_{ebook_id}.pdf"
+
+    if data.approved:
+        try:
+            filename = _build_ebook_pdf(
+                book, ebook_id, str(book.get("title") or "eBook")
+            )
+        except Exception as exc:
+            if pdf_path.exists() and not pdf_path.is_symlink():
+                pdf_path.unlink()
+            if isinstance(exc, HTTPException):
+                raise
+            logger.exception("eBook PDF generation failed")
+            raise HTTPException(500, "PDF generation failed; eBook remains unapproved")
+
+        book["approval_status"] = "approved"
+        book["approved_at"] = datetime.now(timezone.utc).isoformat()
+        book["pdf_file"] = filename
+    else:
+        book["approval_status"] = "rejected"
+        book["approved_at"] = None
+        book["pdf_file"] = None
+        if pdf_path.is_symlink():
+            raise HTTPException(400, "Unsafe eBook PDF path")
+        if pdf_path.is_file():
+            pdf_path.unlink()
+
+    json_path.write_text(
+        json.dumps(book, ensure_ascii=False, indent=2),
+        encoding="utf-8"
+    )
+
+    return {
+        "ebook_id": ebook_id,
+        "approval_status": book["approval_status"],
+        "download_url": (
+            f"/studio/ebooks/{ebook_id}/download" if data.approved else None
+        ),
+        "message": (
+            "eBook approved. PDF is ready to download."
+            if data.approved else "eBook rejected. No PDF is available."
+        )
+    }
+
+
 
 
 PRODUCT_TYPES = {
@@ -647,7 +877,7 @@ Return valid JSON only, using this exact structure:
 Create exactly {data.page_count} pages/sections.
 Make every page useful and specific to the selected product type.
 Do not repeat generic filler across pages.
-Use the requested language.
+Write every user-facing part—including title, subtitle, description, page headings, instructions, content and notes—in the requested language and writing script. Keep JSON keys and product_type identifiers unchanged in English. Do not switch languages unless the user asks.
 For activity, puzzle, worksheet and flashcard products, write clear
 questions, tasks and answer information where appropriate.
 For planners and journals, create practical prompts and usable sections.

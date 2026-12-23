@@ -38,6 +38,9 @@ class StudioApp extends StatelessWidget {
   @override Widget build(BuildContext context) => MaterialApp(
     title: 'Digital Product AI Studio', debugShowCheckedModeBanner: false,
     theme: ThemeData(colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF1E6548)), useMaterial3: true),
+    builder: (context, child) => SelectionArea(
+      child: child ?? const SizedBox.shrink(),
+    ),
     home: const AuthGate(),
   );
 }
@@ -308,9 +311,20 @@ class _DashboardPageState extends State<DashboardPage> {
         onSelected: (value) {
           if (value == 'ai_chat') {
             Navigator.push(context, MaterialPageRoute(builder: (_) => const AIChatPage()));
-          }
-          if (value == 'guided') {
+          } else if (value == 'guided') {
             Navigator.push(context, MaterialPageRoute(builder: (_) => const ChatPage())).then((_) => refresh());
+          } else if (value == 'ebooks') {
+            Navigator.push(context, MaterialPageRoute(builder: (_) => const EbookCreatorPage()));
+          } else if (value == 'my_products') {
+            Navigator.push(context, MaterialPageRoute(builder: (_) => const MyProductsPage()));
+          } else if (value == 'profile') {
+            Navigator.push(context, MaterialPageRoute(builder: (_) => const ProfilePage()));
+          } else if (value == 'upgrade') {
+            Navigator.push(context, MaterialPageRoute(builder: (_) => const UpgradePlanPage()));
+          } else if (value == 'settings') {
+            Navigator.push(context, MaterialPageRoute(builder: (_) => const StudioSettingsPage()));
+          } else if (value == 'printables' || value == 'creator') {
+            Navigator.push(context, MaterialPageRoute(builder: (_) => const UniversalCreatorPage()));
           }
         },
         itemBuilder: (_) => const [
@@ -318,6 +332,22 @@ class _DashboardPageState extends State<DashboardPage> {
             leading: Icon(Icons.auto_awesome), title: Text('AI Chat'))),
           PopupMenuItem(value: 'guided', child: ListTile(
             leading: Icon(Icons.playlist_add_check), title: Text('Guided Project Setup'))),
+          PopupMenuItem(value: 'ebooks', child: ListTile(
+            leading: Icon(Icons.menu_book), title: Text('AI eBook Creator'))),
+          PopupMenuItem(value: 'my_products', child: ListTile(
+            leading: Icon(Icons.inventory_2_outlined), title: Text('My Products'))),
+          PopupMenuDivider(),
+          PopupMenuItem(value: 'profile', child: ListTile(
+            leading: Icon(Icons.account_circle_outlined), title: Text('Profile / Account'))),
+          PopupMenuItem(value: 'upgrade', child: ListTile(
+            leading: Icon(Icons.workspace_premium_outlined), title: Text('Upgrade Plan'))),
+          PopupMenuItem(value: 'settings', child: ListTile(
+            leading: Icon(Icons.settings_outlined), title: Text('Settings'))),
+          PopupMenuDivider(),
+          PopupMenuItem(value: 'creator', child: ListTile(
+            leading: Icon(Icons.auto_awesome), title: Text('Product Creator'))),
+          PopupMenuItem(value: 'printables', child: ListTile(
+            leading: Icon(Icons.picture_as_pdf_outlined), title: Text('Printables'))),
         ],
       ),
       IconButton(
@@ -371,6 +401,17 @@ class _DashboardPageState extends State<DashboardPage> {
           MaterialPageRoute(builder: (_) => const EbookCreatorPage()),
         ),
       ),
+      const Divider(height: 1),
+      ListTile(
+        leading: const CircleAvatar(child: Icon(Icons.auto_awesome)),
+        title: const Text('AI Universal Product Creator'),
+        subtitle: const Text('Create, review and export 12 product types'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const UniversalCreatorPage()),
+        ),
+      ),
     ],
   ),
 ),
@@ -385,6 +426,650 @@ const Text('Your projects',style:TextStyle(fontSize:18,fontWeight:FontWeight.bol
   );
 }
 
+
+
+
+
+
+class MyProductsPage extends StatefulWidget {
+  const MyProductsPage({super.key});
+
+  @override
+  State<MyProductsPage> createState() => _MyProductsPageState();
+}
+
+class _MyProductsPageState extends State<MyProductsPage> {
+  List<Map<String, dynamic>> items = [];
+  bool loading = true;
+  String? error;
+
+  @override
+  void initState() {
+    super.initState();
+    refresh();
+  }
+
+  Future<void> refresh() async {
+    if (mounted) setState(() { loading = true; error = null; });
+    try {
+      final response = await http.get(
+        Uri.parse('${AppConfig.apiBaseUrl}/studio/products'),
+        headers: await studioAuthHeaders(),
+      ).timeout(const Duration(seconds: 30));
+
+      if (response.statusCode != 200) {
+        throw Exception('Products could not be loaded (${response.statusCode}).');
+      }
+      final data = jsonDecode(response.body);
+      if (data is! Map || data['items'] is! List) {
+        throw Exception('Invalid products response.');
+      }
+      final loaded = (data['items'] as List)
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList();
+
+      if (mounted) setState(() => items = loaded);
+    } catch (e) {
+      if (mounted) setState(() => error = e.toString());
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  Future<void> downloadProduct(
+    Map<String, dynamic> item, {
+    String? size,
+  }) async {
+    try {
+      final urls = item['download_urls'];
+      String? path;
+      if (item['type'] == 'ebook') {
+        path = item['download_url']?.toString();
+      } else if (urls is Map && size != null) {
+        path = urls[size]?.toString();
+      }
+
+      final id = item['id']?.toString() ?? '';
+      if (!RegExp(r'^[a-f0-9]{12}$').hasMatch(id) ||
+          path == null ||
+          !path.startsWith('/studio/')) {
+        throw Exception('Invalid download information.');
+      }
+
+      final response = await http.get(
+        Uri.parse('${AppConfig.apiBaseUrl}$path'),
+        headers: await studioAuthHeaders(),
+      ).timeout(const Duration(seconds: 120));
+
+      if (response.statusCode != 200 ||
+          response.bodyBytes.length < 4 ||
+          String.fromCharCodes(response.bodyBytes.take(4)) != '%PDF') {
+        throw Exception('PDF download failed or file is invalid.');
+      }
+
+      final directory = await getApplicationDocumentsDirectory();
+      final safeTitle = (item['title']?.toString() ?? 'Product')
+          .replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '_');
+      final file = File('${directory.path}/${safeTitle}_$id.pdf');
+      await file.writeAsBytes(response.bodyBytes, flush: true);
+
+      final opened = await OpenFilex.open(file.path);
+      if (opened.type != ResultType.done) {
+        throw Exception('PDF saved, but could not open: ${opened.message}');
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Download failed: $e')),
+        );
+      }
+    }
+  }
+
+
+  Future<void> reviewEbook(Map<String, dynamic> item) async {
+    final id = item['id']?.toString() ?? '';
+    if (!RegExp(r'^[a-f0-9]{12}$').hasMatch(id)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Invalid eBook ID.')),
+      );
+      return;
+    }
+
+    final changed = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => EbookReviewPage(
+          ebookId: id,
+          ebookTitle: item['title']?.toString() ?? 'eBook',
+        ),
+      ),
+    );
+
+    if (changed == true && mounted) {
+      await refresh();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('My Products'),
+        actions: [
+          IconButton(
+            tooltip: 'Refresh products',
+            onPressed: loading ? null : refresh,
+            icon: const Icon(Icons.refresh),
+          ),
+        ],
+      ),
+      body: RefreshIndicator(
+        onRefresh: refresh,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            const Text(
+              'Your saved eBooks and product drafts',
+              style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 12),
+            if (loading)
+              const Padding(
+                padding: EdgeInsets.all(30),
+                child: Center(child: CircularProgressIndicator()),
+              ),
+            if (error != null)
+              Card(
+                child: ListTile(
+                  leading: const Icon(Icons.error_outline),
+                  title: const Text('Could not load products'),
+                  subtitle: Text(error!),
+                  trailing: IconButton(
+                    onPressed: refresh,
+                    icon: const Icon(Icons.refresh),
+                  ),
+                ),
+              ),
+            if (!loading && error == null && items.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 35),
+                child: Center(
+                  child: Text('No saved products yet. Create an eBook or product draft first.'),
+                ),
+              ),
+            if (!loading && error == null)
+              ...items.map((item) {
+                final type = item['type']?.toString() ?? 'product';
+                final status = item['status']?.toString() ?? 'pending';
+                final sizes = item['available_sizes'];
+                final hasSizes = sizes is List && sizes.isNotEmpty;
+                final isEbook = type == 'ebook';
+                final canDownload = isEbook
+                    ? item['download_url'] != null
+                    : hasSizes;
+
+                return Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: CircleAvatar(
+                            child: Icon(isEbook ? Icons.menu_book : Icons.description),
+                          ),
+                          title: Text(item['title']?.toString() ?? 'Untitled'),
+                          subtitle: Text(
+                            '${isEbook ? 'eBook' : type.replaceAll('_', ' ')} • $status',
+                          ),
+                        ),
+                        if (item['chapters'] != null)
+                          Text('Chapters: ${item['chapters']}'),
+                        if (item['pages'] != null)
+                          Text('Pages: ${item['pages']}'),
+                        const SizedBox(height: 8),
+                        if (isEbook && status == 'pending')
+                          FilledButton.icon(
+                            onPressed: () => reviewEbook(item),
+                            icon: const Icon(Icons.rate_review),
+                            label: const Text('Review eBook'),
+                          ),
+                        if (canDownload && isEbook)
+                          FilledButton.icon(
+                            onPressed: () => downloadProduct(item),
+                            icon: const Icon(Icons.download),
+                            label: const Text('Download eBook PDF'),
+                          ),
+                        if (canDownload && !isEbook)
+                          Wrap(
+                            spacing: 8,
+                            children: [
+                              if (sizes.contains('letter'))
+                                OutlinedButton.icon(
+                                  onPressed: () => downloadProduct(item, size: 'letter'),
+                                  icon: const Icon(Icons.download),
+                                  label: const Text('US Letter PDF'),
+                                ),
+                              if (sizes.contains('a4'))
+                                OutlinedButton.icon(
+                                  onPressed: () => downloadProduct(item, size: 'a4'),
+                                  icon: const Icon(Icons.download),
+                                  label: const Text('A4 PDF'),
+                                ),
+                            ],
+                          ),
+                        if (!canDownload)
+                          const Text(
+                            'PDF abhi available nahi. Product approval aur export status check karein.',
+                          ),
+                      ],
+                    ),
+                  ),
+                );
+              }),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+
+class EbookReviewPage extends StatefulWidget {
+  final String ebookId;
+  final String ebookTitle;
+
+  const EbookReviewPage({
+    super.key,
+    required this.ebookId,
+    required this.ebookTitle,
+  });
+
+  @override
+  State<EbookReviewPage> createState() => _EbookReviewPageState();
+}
+
+class _EbookReviewPageState extends State<EbookReviewPage> {
+  Map<String, dynamic>? book;
+  bool loading = true;
+  bool busy = false;
+  String? error;
+
+  @override
+  void initState() {
+    super.initState();
+    loadBook();
+  }
+
+  Future<void> loadBook() async {
+    setState(() {
+      loading = true;
+      error = null;
+    });
+
+    try {
+      final response = await http.get(
+        Uri.parse(
+          '${AppConfig.apiBaseUrl}/studio/ebooks/${widget.ebookId}',
+        ),
+        headers: await studioAuthHeaders(),
+      ).timeout(const Duration(seconds: 60));
+
+      if (response.statusCode != 200) {
+        throw Exception('eBook could not be loaded (${response.statusCode}).');
+      }
+
+      final data = jsonDecode(response.body);
+      if (data is! Map || data['book'] is! Map) {
+        throw Exception('Invalid eBook review response.');
+      }
+
+      if (mounted) {
+        setState(() {
+          book = Map<String, dynamic>.from(data['book'] as Map);
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => error = e.toString());
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  Future<void> submitApproval(bool approved) async {
+    if (busy) return;
+
+    if (!approved) {
+      final confirm = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Reject this eBook?'),
+          content: const Text(
+            'The eBook will be marked rejected and its PDF will not be available.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Reject eBook'),
+            ),
+          ],
+        ),
+      );
+      if (confirm != true) return;
+    }
+
+    setState(() => busy = true);
+
+    try {
+      final response = await http.post(
+        Uri.parse(
+          '${AppConfig.apiBaseUrl}/studio/ebooks/${widget.ebookId}/approval',
+        ),
+        headers: await studioAuthHeaders(json: true),
+        body: jsonEncode({'approved': approved}),
+      ).timeout(const Duration(seconds: 120));
+
+      if (response.statusCode != 200) {
+        throw Exception('Approval failed (${response.statusCode}): ${response.body}');
+      }
+
+      final data = jsonDecode(response.body);
+      if (data is! Map) {
+        throw Exception('Invalid approval response.');
+      }
+
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            data['message']?.toString() ??
+                (approved ? 'eBook approved.' : 'eBook rejected.'),
+          ),
+        ),
+      );
+      Navigator.pop(context, true);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not update approval: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Widget section(String heading, dynamic content) {
+    final value = content?.toString().trim() ?? '';
+    if (value.isEmpty) return const SizedBox.shrink();
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            heading,
+            style: const TextStyle(
+              fontSize: 17,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          const SizedBox(height: 6),
+          SelectableText(value),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final chaptersRaw = book?['chapters'];
+    final chapterList = chaptersRaw is List ? chaptersRaw : const [];
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Review eBook')),
+      body: loading
+          ? const Center(child: CircularProgressIndicator())
+          : error != null
+              ? ListView(
+                  padding: const EdgeInsets.all(16),
+                  children: [
+                    Text('Could not load eBook: $error'),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: loadBook,
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('Try again'),
+                    ),
+                  ],
+                )
+              : book == null
+                  ? const Center(child: Text('No eBook content found.'))
+                  : ListView(
+                      padding: const EdgeInsets.all(16),
+                      children: [
+                        Text(
+                          book!['title']?.toString() ?? widget.ebookTitle,
+                          style: const TextStyle(
+                            fontSize: 22,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        if ((book!['subtitle']?.toString() ?? '').isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6, bottom: 12),
+                            child: Text(book!['subtitle'].toString()),
+                          ),
+                        Chip(
+                          label: Text(
+                            'Status: ${book!['approval_status'] ?? 'pending'}',
+                          ),
+                        ),
+                        section('Introduction', book!['introduction']),
+                        for (var i = 0; i < chapterList.length; i++)
+                          if (chapterList[i] is Map) ...[
+                            section(
+                              'Chapter ${i + 1}: ${chapterList[i]['heading'] ?? ''}',
+                              chapterList[i]['content'],
+                            ),
+                          ],
+                        section('Conclusion', book!['conclusion']),
+                        if (book!['key_takeaways'] is List) ...[
+                          const Text(
+                            'Key Takeaways',
+                            style: TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          ...((book!['key_takeaways'] as List).map(
+                            (item) => ListTile(
+                              dense: true,
+                              leading: const Icon(Icons.check_circle_outline),
+                              title: Text(item.toString()),
+                            ),
+                          )),
+                        ],
+                        const SizedBox(height: 12),
+                        const Text(
+                          'Please review the complete content before approving.',
+                        ),
+                        const SizedBox(height: 16),
+                        FilledButton.icon(
+                          onPressed: busy ? null : () => submitApproval(true),
+                          icon: const Icon(Icons.check_circle),
+                          label: Text(
+                            busy ? 'Please wait...' : 'Approve & Generate PDF',
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        OutlinedButton.icon(
+                          onPressed: busy ? null : () => submitApproval(false),
+                          icon: const Icon(Icons.cancel_outlined),
+                          label: const Text('Reject eBook'),
+                        ),
+                      ],
+                    ),
+    );
+  }
+}
+
+
+class ProfilePage extends StatelessWidget {
+  const ProfilePage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final user = Supabase.instance.client.auth.currentUser;
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Profile / Account')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const CircleAvatar(
+            radius: 38,
+            child: Icon(Icons.person_outline, size: 40),
+          ),
+          const SizedBox(height: 20),
+          Card(
+            child: Column(
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.email_outlined),
+                  title: const Text('Email'),
+                  subtitle: Text(user?.email ?? 'Not available'),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.fingerprint),
+                  title: const Text('Account ID'),
+                  subtitle: SelectableText(user?.id ?? 'Not available'),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.calendar_today_outlined),
+                  title: const Text('Account created'),
+                  subtitle: Text(user?.createdAt ?? 'Not available'),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          const Text(
+            'Private owner account. Access is controlled by the existing '
+            'account verification system.',
+            textAlign: TextAlign.center,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class UpgradePlanPage extends StatelessWidget {
+  const UpgradePlanPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Upgrade Plan')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const Icon(Icons.workspace_premium_outlined, size: 58),
+          const SizedBox(height: 16),
+          Text(
+            'Digital Product AI Studio Plans',
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.titleLarge,
+          ),
+          const SizedBox(height: 18),
+          const Card(
+            child: ListTile(
+              leading: Icon(Icons.check_circle_outline),
+              title: Text('Current access'),
+              subtitle: Text(
+                'Your existing owner account access remains active.',
+              ),
+            ),
+          ),
+          const Card(
+            child: ListTile(
+              leading: Icon(Icons.info_outline),
+              title: Text('Pro plan'),
+              subtitle: Text(
+                'Paid upgrades are not available yet. No payment will be '
+                'taken from this screen.',
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          const Text(
+            'Plan pricing, billing and subscription management will be '
+            'shown here when officially integrated.',
+            textAlign: TextAlign.center,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class StudioSettingsPage extends StatelessWidget {
+  const StudioSettingsPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Settings')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: const [
+          Card(
+            child: ListTile(
+              leading: Icon(Icons.translate),
+              title: Text('AI language'),
+              subtitle: Text(
+                'AI Chat detects the language of your message. '
+                'Product language can be entered in the creator form.',
+              ),
+            ),
+          ),
+          Card(
+            child: ListTile(
+              leading: Icon(Icons.history),
+              title: Text('Chat history'),
+              subtitle: Text(
+                'Conversations are saved locally on this device. '
+                'They are not automatically synced to the cloud.',
+              ),
+            ),
+          ),
+          Card(
+            child: ListTile(
+              leading: Icon(Icons.lock_outline),
+              title: Text('Account security'),
+              subtitle: Text(
+                'Private owner verification remains enabled. '
+                'Sign out is available from the dashboard.',
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
 
 
 class ProductHunterPage extends StatefulWidget {
@@ -774,7 +1459,7 @@ class _EbookCreatorPageState extends State<EbookCreatorPage> {
                 children: [
                   CircularProgressIndicator(),
                   SizedBox(height: 10),
-                  Text('AI is writing and preparing your eBook PDF.'),
+                  Text('AI is writing your eBook for review.'),
                 ],
               ),
             ),
@@ -796,7 +1481,7 @@ class _EbookCreatorPageState extends State<EbookCreatorPage> {
                     const Icon(Icons.check_circle_outline, size: 32),
                     const SizedBox(height: 8),
                     const Text(
-                      'eBook generated',
+                      'eBook ready for review',
                       style: TextStyle(
                         fontSize: 19,
                         fontWeight: FontWeight.bold,
@@ -811,21 +1496,25 @@ class _EbookCreatorPageState extends State<EbookCreatorPage> {
                       onPressed: busy
                           ? null
                           : () async {
-                              setState(() => busy = true);
-                              try {
-                                await downloadEbook();
-                              } catch (e) {
-                                if (mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(content: Text('$e')),
-                                  );
-                                }
-                              } finally {
-                                if (mounted) setState(() => busy = false);
+                              final id = result?['ebook_id']?.toString() ?? '';
+                              if (!RegExp(r'^[a-f0-9]{12}$').hasMatch(id)) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(content: Text('Invalid eBook ID.')),
+                                );
+                                return;
                               }
+                              await Navigator.push<bool>(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => EbookReviewPage(
+                                    ebookId: id,
+                                    ebookTitle: result?['title']?.toString() ?? 'eBook',
+                                  ),
+                                ),
+                              );
                             },
-                      icon: const Icon(Icons.download),
-                      label: const Text('Download & Open PDF'),
+                      icon: const Icon(Icons.rate_review),
+                      label: const Text('Review eBook'),
                     ),
                     const SizedBox(height: 8),
                     Text(
@@ -863,6 +1552,16 @@ class _ChatPageState extends State<ChatPage> {
   bool busy = false;
   bool readyForReview = false;
   bool finished = false;
+
+  String uiText(String en, String roman, String ur, String sd, String ar) {
+    switch (Localizations.localeOf(context).languageCode) {
+      case 'ur': return ur;
+      case 'sd': return sd;
+      case 'ar': return ar;
+      default: return en;
+    }
+  }
+
 
   @override
   void initState() {
@@ -906,6 +1605,7 @@ class _ChatPageState extends State<ChatPage> {
           'message': text,
           'context': {
             ...chatContext,
+            'ui_language': Localizations.localeOf(context).languageCode,
             'custom_instructions': promptController.text.trim(),
           },
         }),
@@ -934,7 +1634,16 @@ class _ChatPageState extends State<ChatPage> {
 
       if (data['cancelled'] == true) {
         finished = true;
-        addMessage('Project create nahi hua. Aap jab chahein dobara shuru kar sakte hain.', 'assistant');
+        addMessage(
+          uiText(
+            'Project was not created. You can start again anytime.',
+            'Project create nahi hua. Aap jab chahein dobara shuru kar sakte hain.',
+            'پروجیکٹ نہیں بنایا گیا۔ آپ دوبارہ شروع کر سکتے ہیں۔',
+            'پروجيڪٽ نه ٺهيو. توهان ٻيهر شروع ڪري سگهو ٿا.',
+            'لم يتم إنشاء المشروع. يمكنك البدء مجدداً في أي وقت.',
+          ),
+          'assistant',
+        );
       }
 
       if (data['approved'] == true) {
@@ -954,12 +1663,27 @@ class _ChatPageState extends State<ChatPage> {
 
         finished = true;
         addMessage(
-          'Project successfully create ho gaya. Ab dashboard par apna project khol kar evidence, brief aur PDF workflow continue karein.',
+          uiText(
+            'Project created successfully. Open it from the dashboard to continue.',
+            'Project successfully create ho gaya. Dashboard se project khol kar aage chalein.',
+            'پروجیکٹ کامیابی سے بن گیا۔ آگے بڑھنے کے لیے اسے ڈیش بورڈ سے کھولیں۔',
+            'پروجيڪٽ ڪاميابي سان ٺهي ويو. اڳتي وڌڻ لاءِ ڊيش بورڊ مان کوليو.',
+            'تم إنشاء المشروع بنجاح. افتحه من لوحة التحكم للمتابعة.',
+          ),
           'assistant',
         );
       }
     } catch (e) {
-      addMessage('Error: $e', 'assistant');
+      addMessage(
+        uiText(
+          'Something went wrong. Please try again.',
+          'Kuch masla hua hai. Dobara koshish karein.',
+          'کچھ مسئلہ ہوا ہے۔ دوبارہ کوشش کریں۔',
+          'ڪجهه مسئلو ٿيو آهي. ٻيهر ڪوشش ڪريو.',
+          'حدث خطأ. يرجى المحاولة مرة أخرى.',
+        ),
+        'assistant',
+      );
     } finally {
       if (mounted) {
         setState(() => busy = false);
@@ -1048,14 +1772,14 @@ class _ChatPageState extends State<ChatPage> {
                     child: FilledButton.icon(
                       onPressed: () => sendMessage('approve'),
                       icon: const Icon(Icons.check),
-                      label: const Text('Approve'),
+                      label: Text(uiText('Approve', 'Manzoor karein', 'منظور کریں', 'منظور ڪريو', 'موافقة')),
                     ),
                   ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: OutlinedButton(
                       onPressed: () => sendMessage('cancel'),
-                      child: const Text('Cancel'),
+                      child: Text(uiText('Cancel', 'Mansookh karein', 'منسوخ کریں', 'رد ڪريو', 'إلغاء')),
                     ),
                   ),
                 ],
@@ -1068,7 +1792,7 @@ class _ChatPageState extends State<ChatPage> {
               child: Card(
                 child: ExpansionTile(
                   leading: const Icon(Icons.edit_note),
-                  title: const Text('Extra instructions (optional)'),
+                  title: Text(uiText('Extra instructions (optional)', 'Mazeed hidayaat (ikhtiyari)', 'اضافی ہدایات (اختیاری)', 'وڌيڪ هدايتون (اختياري)', 'تعليمات إضافية (اختياري)')),
                   children: [
                     Padding(
                       padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
@@ -1078,8 +1802,8 @@ class _ChatPageState extends State<ChatPage> {
                         minLines: 3,
                         maxLines: 7,
                         maxLength: 10000,
-                        decoration: const InputDecoration(
-                          hintText: 'Product ke liye apni extra instructions likhein...',
+                        decoration: InputDecoration(
+                          hintText: uiText('Write extra product instructions...', 'Product ke liye mazeed hidayaat likhein...', 'پروڈکٹ کے لیے اضافی ہدایات لکھیں...', 'پراڊڪٽ لاءِ وڌيڪ هدايتون لکو...', 'اكتب تعليمات إضافية للمنتج...'),
                           border: OutlineInputBorder(),
                         ),
                       ),
@@ -1100,8 +1824,8 @@ class _ChatPageState extends State<ChatPage> {
                         controller: controller,
                         enabled: !busy,
                         onSubmitted: (value) => sendMessage(value),
-                        decoration: const InputDecoration(
-                          hintText: 'Apna jawab likhein...',
+                        decoration: InputDecoration(
+                          hintText: uiText('Type your answer...', 'Apna jawab likhein...', 'اپنا جواب لکھیں...', 'پنهنجو جواب لکو...', 'اكتب إجابتك...'),
                           border: OutlineInputBorder(),
                         ),
                       ),
@@ -1714,14 +2438,21 @@ class AIChatPage extends StatefulWidget {
 class _AIChatPageState extends State<AIChatPage> {
   static const _historyKey = 'digital_empire_ai_chat_v1';
   static const _draftKey = 'digital_empire_ai_chat_draft_v1';
+  static const _conversationsKey = 'digital_empire_ai_chat_conversations_v2';
+  static const _activeConversationKey = 'digital_empire_ai_chat_active_v2';
 
   final _input = TextEditingController();
   final _scroll = ScrollController();
   final _speech = SpeechToText();
   final _tts = FlutterTts();
   final List<Map<String, String>> _messages = [];
+  final List<Map<String, dynamic>> _conversations = [];
+  String _activeConversationId = "";
+  String _conversationTitle = "New Chat";
 
   bool _busy = false;
+
+  bool _restoring = true;
   bool _speechReady = false;
   bool _listening = false;
 
@@ -1733,24 +2464,315 @@ class _AIChatPageState extends State<AIChatPage> {
   }
 
   Future<void> _restore() async {
-    final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getString(_historyKey);
-    final draft = prefs.getString(_draftKey);
-    if (!mounted) return;
-    if (saved != null) {
-      try {
-        final decoded = jsonDecode(saved) as List;
-        _messages.addAll(decoded.map((e) => Map<String, String>.from(e)));
-      } catch (_) {}
+    try {
+          final prefs = await SharedPreferences.getInstance();
+          final savedChats = prefs.getString(_conversationsKey);
+          final activeId = prefs.getString(_activeConversationKey);
+
+          if (savedChats != null) {
+            try {
+              final decoded = jsonDecode(savedChats) as List;
+              _conversations.addAll(
+                decoded.map((e) => Map<String, dynamic>.from(e)),
+              );
+            } catch (_) {}
+          }
+
+          if (_conversations.isEmpty) {
+            final oldSaved = prefs.getString(_historyKey);
+            final oldDraft = prefs.getString(_draftKey);
+            final oldMessages = <Map<String, String>>[];
+
+            if (oldSaved != null) {
+              try {
+                final decoded = jsonDecode(oldSaved) as List;
+                oldMessages.addAll(
+                  decoded.map((e) => Map<String, String>.from(e)),
+                );
+              } catch (_) {}
+            }
+
+            if (oldMessages.isNotEmpty || (oldDraft ?? '').isNotEmpty) {
+              final firstUser = oldMessages.firstWhere(
+                (m) => m['role'] == 'user',
+                orElse: () => <String, String>{},
+              );
+              final title = (firstUser['content'] ?? 'Previous Chat').trim();
+              _activeConversationId =
+                  DateTime.now().microsecondsSinceEpoch.toString();
+
+              _conversations.add({
+                'id': _activeConversationId,
+                'title': title.length > 32 ? '${title.substring(0, 32)}...' : title,
+                'updatedAt': DateTime.now().toIso8601String(),
+                'messages': oldMessages,
+                'draft': oldDraft ?? '',
+              });
+            }
+          }
+
+          if (_conversations.isNotEmpty) {
+            final selected = _conversations.firstWhere(
+              (c) => c['id'] == activeId,
+              orElse: () => _conversations.first,
+            );
+            _activeConversationId = selected['id'].toString();
+            _conversationTitle = selected['title']?.toString() ?? 'New Chat';
+            final messages = selected['messages'];
+            if (messages is List) {
+              _messages.addAll(
+                messages.map((e) => Map<String, String>.from(e)),
+              );
+            }
+            _input.text = selected['draft']?.toString() ?? '';
+          }
+
+          if (!mounted) return;
+          setState(() {});
+          await _save();
+    } finally {
+      if (mounted) setState(() => _restoring = false);
     }
-    if (draft != null) _input.text = draft;
-    setState(() {});
   }
 
   Future<void> _save() async {
     final prefs = await SharedPreferences.getInstance();
+
+    if (_activeConversationId.isNotEmpty) {
+      final index = _conversations.indexWhere(
+        (c) => c['id'] == _activeConversationId,
+      );
+      final record = <String, dynamic>{
+        'id': _activeConversationId,
+        'title': _conversationTitle,
+        'updatedAt': DateTime.now().toIso8601String(),
+        'messages': _messages,
+        'draft': _input.text,
+      };
+
+      if (index >= 0) {
+        _conversations[index] = record;
+      } else {
+        _conversations.insert(0, record);
+      }
+    }
+
     await prefs.setString(_historyKey, jsonEncode(_messages));
     await prefs.setString(_draftKey, _input.text);
+    await prefs.setString(_conversationsKey, jsonEncode(_conversations));
+    if (_activeConversationId.isNotEmpty) {
+      await prefs.setString(_activeConversationKey, _activeConversationId);
+    }
+  }
+
+  Future<void> _newChat() async {
+    if (_busy || _restoring) return;
+    await _save();
+
+    setState(() {
+      _messages.clear();
+      _input.clear();
+      _activeConversationId =
+          DateTime.now().microsecondsSinceEpoch.toString();
+      _conversationTitle = 'New Chat';
+    });
+    await _save();
+  }
+
+  Future<void> _openConversation(String id) async {
+    if (_busy || _restoring) return;
+    await _save();
+
+    final chat = _conversations.firstWhere(
+      (c) => c['id'].toString() == id,
+    );
+    final savedMessages = chat['messages'];
+
+    setState(() {
+      _messages.clear();
+      if (savedMessages is List) {
+        _messages.addAll(
+          savedMessages.map((e) => Map<String, String>.from(e)),
+        );
+      }
+      _activeConversationId = id;
+      _conversationTitle = chat['title']?.toString() ?? 'New Chat';
+      _input.text = chat['draft']?.toString() ?? '';
+    });
+    await _save();
+  }
+
+  Future<void> _renameConversation(String id) async {
+    if (_busy || _restoring) return;
+    final chat = _conversations.firstWhere(
+      (c) => c['id'].toString() == id,
+    );
+    final controller = TextEditingController(
+      text: chat['title']?.toString() ?? 'New Chat',
+    );
+
+    final title = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Rename conversation'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          maxLength: 60,
+          decoration: const InputDecoration(
+            hintText: 'Conversation name',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () =>
+                Navigator.pop(ctx, controller.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+
+    if (title == null || title.isEmpty) return;
+    chat['title'] = title;
+    if (_activeConversationId == id) {
+      _conversationTitle = title;
+    }
+    if (mounted) setState(() {});
+    await _save();
+  }
+
+  Future<void> _deleteConversation(String id) async {
+    if (_busy || _restoring) return;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete conversation?'),
+        content: const Text(
+          'This conversation will be deleted from this device.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+
+    final wasActive = _activeConversationId == id;
+    _conversations.removeWhere((c) => c['id'].toString() == id);
+
+    if (wasActive) {
+      if (_conversations.isNotEmpty) {
+        final next = _conversations.first;
+        final nextMessages = next['messages'];
+        setState(() {
+          _messages.clear();
+          if (nextMessages is List) {
+            _messages.addAll(
+              nextMessages.map((e) => Map<String, String>.from(e)),
+            );
+          }
+          _activeConversationId = next['id'].toString();
+          _conversationTitle = next['title']?.toString() ?? 'New Chat';
+          _input.text = next['draft']?.toString() ?? '';
+        });
+        await _save();
+      } else {
+        setState(() {
+          _messages.clear();
+          _input.clear();
+          _activeConversationId = '';
+          _conversationTitle = 'New Chat';
+        });
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove(_activeConversationKey);
+        await prefs.remove(_historyKey);
+        await prefs.remove(_draftKey);
+        await prefs.setString(_conversationsKey, jsonEncode(_conversations));
+      }
+    } else {
+      await _save();
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _showChatHistory() async {
+    if (_busy || _restoring) return;
+
+    await _save();
+    if (!mounted) return;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Chat History'),
+        content: SizedBox(
+          width: double.maxFinite,
+          height: 380,
+          child: _conversations.isEmpty
+              ? const Center(child: Text('No saved conversations yet.'))
+              : ListView.builder(
+                  itemCount: _conversations.length,
+                  itemBuilder: (context, index) {
+                    final chat = _conversations[index];
+                    final id = chat['id'].toString();
+                    final title = chat['title']?.toString() ?? 'New Chat';
+                    final messages = chat['messages'];
+                    final count = messages is List ? messages.length : 0;
+
+                    return ListTile(
+                      leading: const Icon(Icons.chat_bubble_outline),
+                      title: Text(title, maxLines: 1,
+                          overflow: TextOverflow.ellipsis),
+                      subtitle: Text('$count messages'),
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        _openConversation(id);
+                      },
+                      trailing: PopupMenuButton<String>(
+                        onSelected: (action) {
+                          Navigator.pop(ctx);
+                          if (action == 'rename') {
+                            _renameConversation(id);
+                          } else if (action == 'delete') {
+                            _deleteConversation(id);
+                          }
+                        },
+                        itemBuilder: (context) => const [
+                          PopupMenuItem(
+                            value: 'rename',
+                            child: Text('Rename'),
+                          ),
+                          PopupMenuItem(
+                            value: 'delete',
+                            child: Text('Delete'),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _initVoice() async {
@@ -1762,7 +2784,7 @@ class _AIChatPageState extends State<AIChatPage> {
   }
 
   Future<void> _toggleMic() async {
-    if (!_speechReady || _busy) return;
+    if (!_speechReady || _busy || _restoring) return;
     if (_listening) {
       await _speech.stop();
       if (mounted) setState(() => _listening = false);
@@ -1789,7 +2811,7 @@ class _AIChatPageState extends State<AIChatPage> {
 
   Future<void> _send() async {
     final text = _input.text.trim();
-    if (text.isEmpty || _busy) return;
+    if (text.isEmpty || _busy || _restoring) return;
 
     final previous = _messages.map((m) => {
       'role': m['role']!,
@@ -1801,9 +2823,13 @@ class _AIChatPageState extends State<AIChatPage> {
       _input.clear();
       _busy = true;
     });
-    await _save();
 
     try {
+      // Local history save best-effort hai; iski failure se request nahi rukegi.
+      try {
+        await _save();
+      } catch (_) {}
+
       final response = await http.post(
         Uri.parse('${AppConfig.apiBaseUrl}/studio/assistant-chat'),
         headers: await studioAuthHeaders(json: true),
@@ -1811,22 +2837,34 @@ class _AIChatPageState extends State<AIChatPage> {
       ).timeout(const Duration(seconds: 180));
 
       if (response.statusCode >= 300) {
-        throw Exception(response.body);
+        throw Exception('Request rejected');
       }
+
       final data = jsonDecode(response.body) as Map<String, dynamic>;
-      final answer = (data['reply'] ?? '').toString();
-      if (answer.isEmpty) throw Exception('AI returned an empty response.');
+      final answer = (data['reply'] ?? '').toString().trim();
+      if (answer.isEmpty) {
+        throw Exception('Empty AI response');
+      }
 
       if (!mounted) return;
-      setState(() => _messages.add({'role': 'assistant', 'content': answer}));
-      await _save();
-    } catch (e) {
-      if (mounted) {
-        setState(() => _messages.add({
-          'role': 'assistant',
-          'content': 'Request failed: $e',
-        }));
+      setState(() {
+        _messages.add({'role': 'assistant', 'content': answer});
+      });
+
+      try {
         await _save();
+      } catch (_) {}
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _messages.add({
+            'role': 'assistant',
+            'content': "Message send nahi ho saka. Internet connection aur login check karke dobara koshish karein.",
+          });
+        });
+        try {
+          await _save();
+        } catch (_) {}
       }
     } finally {
       if (mounted) {
@@ -1845,21 +2883,42 @@ class _AIChatPageState extends State<AIChatPage> {
   }
 
   Future<void> _clearHistory() async {
+    if (_busy || _restoring) return;
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Clear chat history?'),
-        content: const Text('Saved AI chat messages on this device will be cleared.'),
+        title: const Text('Clear all chat history?'),
+        content: const Text(
+          'All saved AI conversations and drafts on this device will be deleted.',
+        ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Clear')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Clear All'),
+          ),
         ],
       ),
     );
     if (confirm != true) return;
-    setState(() => _messages.clear());
+
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_historyKey);
+    await prefs.remove(_draftKey);
+    await prefs.remove(_conversationsKey);
+    await prefs.remove(_activeConversationKey);
+
+    if (!mounted) return;
+    setState(() {
+      _messages.clear();
+      _conversations.clear();
+      _input.clear();
+      _activeConversationId = '';
+      _conversationTitle = 'New Chat';
+    });
   }
 
   @override
@@ -1875,11 +2934,21 @@ class _AIChatPageState extends State<AIChatPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Digital Empire AI Chat'),
+        title: Text(_conversationTitle),
         actions: [
           IconButton(
-            tooltip: 'Clear chat history',
-            onPressed: _busy ? null : _clearHistory,
+            tooltip: 'New Chat',
+            onPressed: _busy || _restoring ? null : _newChat,
+            icon: const Icon(Icons.add_comment_outlined),
+          ),
+          IconButton(
+            tooltip: 'Chat History',
+            onPressed: _busy || _restoring ? null : _showChatHistory,
+            icon: const Icon(Icons.history),
+          ),
+          IconButton(
+            tooltip: 'Clear All History',
+            onPressed: _busy || _restoring ? null : _clearHistory,
             icon: const Icon(Icons.delete_outline),
           ),
         ],
@@ -1887,7 +2956,9 @@ class _AIChatPageState extends State<AIChatPage> {
       body: Column(
         children: [
           Expanded(
-            child: _messages.isEmpty
+            child: _restoring
+                ? const Center(child: CircularProgressIndicator())
+                : _messages.isEmpty
                 ? const Center(
                     child: Padding(
                       padding: EdgeInsets.all(24),
@@ -1955,13 +3026,13 @@ class _AIChatPageState extends State<AIChatPage> {
                 children: [
                   IconButton(
                     tooltip: _listening ? 'Stop microphone' : 'Voice input',
-                    onPressed: _busy ? null : _toggleMic,
+                    onPressed: _busy || _restoring ? null : _toggleMic,
                     icon: Icon(_listening ? Icons.mic : Icons.mic_none),
                   ),
                   Expanded(
                     child: TextField(
                       controller: _input,
-                      enabled: !_busy,
+                      enabled: !_busy && !_restoring,
                       minLines: 1,
                       maxLines: 6,
                       keyboardType: TextInputType.multiline,
@@ -1975,13 +3046,467 @@ class _AIChatPageState extends State<AIChatPage> {
                   ),
                   const SizedBox(width: 8),
                   IconButton.filled(
-                    onPressed: _busy ? null : _send,
+                    onPressed: _busy || _restoring ? null : _send,
                     icon: const Icon(Icons.send),
                   ),
                 ],
               ),
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+
+class UniversalCreatorPage extends StatefulWidget {
+  const UniversalCreatorPage({super.key});
+
+  @override
+  State<UniversalCreatorPage> createState() => _UniversalCreatorPageState();
+}
+
+class _UniversalCreatorPageState extends State<UniversalCreatorPage> {
+  final _title = TextEditingController();
+  final _topic = TextEditingController();
+  final _audience = TextEditingController(text: 'General audience');
+  final _language = TextEditingController(text: 'English');
+
+  static const Map<String, String> _types = {
+    'ebook': 'eBook',
+    'activity_book': 'Printable Activity Book',
+    'coloring_book': 'Coloring Book',
+    'puzzle_book': 'Puzzle and Game Book',
+    'workbook': 'Workbook',
+    'planner': 'Planner',
+    'journal': 'Journal',
+    'flashcards': 'Flashcards',
+    'greeting_cards': 'Greeting Cards',
+    'business_templates': 'Business Templates',
+    'worksheets': 'Educational Worksheets',
+    'digital_bundle': 'Digital Product Bundle',
+  };
+
+  String _type = 'activity_book';
+  int _pageCount = 10;
+  String _size = 'letter';
+  bool _busy = false;
+  String? _error;
+  Map<String, dynamic>? _result;
+  String? _approval;
+
+  String get _draftId => (_result?['draft_id'] ?? '').toString();
+
+  Future<Map<String, dynamic>> _requestJson(
+    String method,
+    String path, {
+    Map<String, dynamic>? body,
+  }) async {
+    final uri = Uri.parse('${AppConfig.apiBaseUrl}$path');
+    final headers = await studioAuthHeaders(json: body != null);
+    late http.Response response;
+
+    if (method == 'POST') {
+      response = await http.post(
+        uri,
+        headers: headers,
+        body: body == null ? null : jsonEncode(body),
+      ).timeout(const Duration(seconds: 300));
+    } else {
+      response = await http.get(
+        uri,
+        headers: headers,
+      ).timeout(const Duration(seconds: 180));
+    }
+
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(response.body);
+    } catch (_) {
+      decoded = null;
+    }
+
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      final message = decoded is Map
+          ? (decoded['detail'] ?? decoded['message'] ?? response.body)
+          : response.body;
+      throw Exception(message.toString());
+    }
+
+    if (decoded is! Map) {
+      throw Exception('Server response format is invalid.');
+    }
+    return Map<String, dynamic>.from(decoded);
+  }
+
+  Future<void> _createDraft() async {
+    if (_title.text.trim().length < 2 || _topic.text.trim().length < 5) {
+      setState(() => _error = 'Title aur topic dono mukammal likhein.');
+      return;
+    }
+
+    setState(() {
+      _busy = true;
+      _error = null;
+      _result = null;
+      _approval = null;
+    });
+
+    try {
+      final data = await _requestJson(
+        'POST',
+        '/studio/product-create',
+        body: {
+          'title': _title.text.trim(),
+          'product_type': _type,
+          'topic': _topic.text.trim(),
+          'audience': _audience.text.trim(),
+          'language': _language.text.trim(),
+          'page_count': _pageCount,
+        },
+      );
+      if (!mounted) return;
+      setState(() {
+        _result = data;
+        _approval = 'pending';
+      });
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _setApproval(bool approved) async {
+    if (_draftId.isEmpty) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+
+    try {
+      final data = await _requestJson(
+        'POST',
+        '/studio/product-create/$_draftId/approval',
+        body: {'approved': approved},
+      );
+      if (!mounted) return;
+      setState(() {
+        _approval = approved ? 'approved' : 'rejected';
+        _result = {...?_result, ...data};
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(
+          approved ? 'Draft approved.' : 'Draft rejected.',
+        )),
+      );
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _exportPdf() async {
+    if (_draftId.isEmpty || _approval != 'approved') return;
+
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+
+    try {
+      final export = await _requestJson(
+        'POST',
+        '/studio/product-create/$_draftId/export/pdf?size=$_size',
+      );
+
+      final downloadPath = (export['download_url'] ?? '').toString();
+      final expected = '/studio/product-create/$_draftId/download/pdf';
+      if (!downloadPath.startsWith(expected)) {
+        throw Exception('Server ne unexpected download address diya.');
+      }
+
+      final response = await http.get(
+        Uri.parse('${AppConfig.apiBaseUrl}$downloadPath'),
+        headers: await studioAuthHeaders(),
+      ).timeout(const Duration(seconds: 180));
+
+      if (response.statusCode != 200) {
+        throw Exception('PDF download failed: HTTP ${response.statusCode}');
+      }
+      if (response.bodyBytes.length < 5 ||
+          String.fromCharCodes(response.bodyBytes.take(4)) != '%PDF') {
+        throw Exception('Downloaded file valid PDF nahi hai.');
+      }
+
+      final directory = await getApplicationDocumentsDirectory();
+      final file = File(
+        '${directory.path}/digital_product_${_draftId}_$_size.pdf',
+      );
+      await file.writeAsBytes(response.bodyBytes, flush: true);
+
+      if (!mounted) return;
+      await OpenFilex.open(file.path);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('PDF saved: ${file.path}')),
+      );
+      setState(() {
+        _result = {...?_result, 'pdf_ready': true};
+      });
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Widget _field(
+    String label,
+    TextEditingController controller, {
+    int lines = 1,
+    String? hint,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: TextField(
+        controller: controller,
+        minLines: lines,
+        maxLines: lines,
+        decoration: InputDecoration(
+          labelText: label,
+          hintText: hint,
+          border: const OutlineInputBorder(),
+          alignLabelWithHint: lines > 1,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDraftPreview() {
+    final draftValue = _result?['draft'];
+    if (draftValue is! Map) return const SizedBox.shrink();
+
+    final draft = Map<String, dynamic>.from(draftValue);
+    final pages = draft['pages'] is List ? draft['pages'] as List : [];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Divider(height: 28),
+        Text(
+          (draft['title'] ?? 'Product draft').toString(),
+          style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+        ),
+        if (draft['subtitle'] != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 5),
+            child: Text(draft['subtitle'].toString()),
+          ),
+        if (draft['description'] != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            child: Text(draft['description'].toString()),
+          ),
+        Text('Draft pages: ${pages.length}'),
+        const SizedBox(height: 8),
+        ...pages.asMap().entries.map((entry) {
+          final pageValue = entry.value;
+          final page = pageValue is Map
+              ? Map<String, dynamic>.from(pageValue)
+              : <String, dynamic>{};
+          final heading = (page['heading'] ?? 'Page ${entry.key + 1}')
+              .toString();
+
+          return Card(
+            child: ExpansionTile(
+              title: Text('${entry.key + 1}. $heading'),
+              subtitle: Text(
+                (page['page_type'] ?? '').toString(),
+              ),
+              childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              children: [
+                if (page['instructions'] != null)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text('Instructions: ${page['instructions']}'),
+                  ),
+                if (page['content'] != null)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text(page['content'].toString()),
+                    ),
+                  ),
+                if (page['items'] != null)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text('Items: ${page['items']}'),
+                    ),
+                  ),
+              ],
+            ),
+          );
+        }),
+        if (draft['quality_notes'] != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Text('Quality notes: ${draft['quality_notes']}'),
+          ),
+        if (draft['fact_check_notes'] != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Text('Fact check: ${draft['fact_check_notes']}'),
+          ),
+      ],
+    );
+  }
+
+  @override
+  void dispose() {
+    _title.dispose();
+    _topic.dispose();
+    _audience.dispose();
+    _language.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hasDraft = _result != null;
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('AI Universal Product Creator')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const Text(
+            'Create a product draft, review every page, then approve it '
+            'before PDF export.',
+          ),
+          const SizedBox(height: 16),
+          _field('Product title', _title),
+          DropdownButtonFormField<String>(
+            value: _type,
+            isExpanded: true,
+            decoration: const InputDecoration(
+              labelText: 'Product type',
+              border: OutlineInputBorder(),
+            ),
+            items: _types.entries.map((entry) {
+              return DropdownMenuItem(
+                value: entry.key,
+                child: Text(entry.value),
+              );
+            }).toList(),
+            onChanged: _busy || hasDraft
+                ? null
+                : (value) {
+                    if (value != null) setState(() => _type = value);
+                  },
+          ),
+          const SizedBox(height: 12),
+          _field('Topic and product instructions', _topic, lines: 5),
+          _field('Target audience', _audience),
+          _field('Language', _language),
+          DropdownButtonFormField<int>(
+            value: _pageCount,
+            decoration: const InputDecoration(
+              labelText: 'Number of pages',
+              border: OutlineInputBorder(),
+            ),
+            items: List.generate(28, (i) => i + 3).map((n) {
+              return DropdownMenuItem(value: n, child: Text('$n pages'));
+            }).toList(),
+            onChanged: _busy || hasDraft
+                ? null
+                : (value) {
+                    if (value != null) setState(() => _pageCount = value);
+                  },
+          ),
+          const SizedBox(height: 16),
+          FilledButton.icon(
+            onPressed: _busy || hasDraft ? null : _createDraft,
+            icon: const Icon(Icons.auto_awesome),
+            label: const Text('Generate product draft'),
+          ),
+          if (hasDraft)
+            OutlinedButton(
+              onPressed: _busy
+                  ? null
+                  : () => setState(() {
+                        _result = null;
+                        _approval = null;
+                        _error = null;
+                      }),
+              child: const Text('Start a new product'),
+            ),
+          if (_busy)
+            const Padding(
+              padding: EdgeInsets.all(18),
+              child: Center(child: CircularProgressIndicator()),
+            ),
+          if (_error != null)
+            Card(
+              color: Theme.of(context).colorScheme.errorContainer,
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Text(_error!),
+              ),
+            ),
+          if (hasDraft) ...[
+            _buildDraftPreview(),
+            const SizedBox(height: 12),
+            const Text(
+              'Important: Current PDF export is a formatted text document. '
+              'It does not yet create finished illustrations, card artwork, '
+              'or visual game boards.',
+            ),
+            const SizedBox(height: 12),
+            Text('Approval status: ${_approval ?? 'pending'}'),
+            if (_approval == 'pending') ...[
+              FilledButton.icon(
+                onPressed: _busy ? null : () => _setApproval(true),
+                icon: const Icon(Icons.check),
+                label: const Text('Approve this draft'),
+              ),
+              OutlinedButton.icon(
+                onPressed: _busy ? null : () => _setApproval(false),
+                icon: const Icon(Icons.close),
+                label: const Text('Reject this draft'),
+              ),
+            ],
+            if (_approval == 'approved') ...[
+              DropdownButtonFormField<String>(
+                value: _size,
+                decoration: const InputDecoration(
+                  labelText: 'PDF page size',
+                  border: OutlineInputBorder(),
+                ),
+                items: const [
+                  DropdownMenuItem(value: 'letter', child: Text('US Letter')),
+                  DropdownMenuItem(value: 'a4', child: Text('A4')),
+                ],
+                onChanged: _busy
+                    ? null
+                    : (value) {
+                        if (value != null) setState(() => _size = value);
+                      },
+              ),
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                onPressed: _busy ? null : _exportPdf,
+                icon: const Icon(Icons.picture_as_pdf),
+                label: const Text('Export and download PDF'),
+              ),
+            ],
+            if (_approval == 'rejected')
+              const Text('This draft was rejected. Create a new draft to continue.'),
+          ],
         ],
       ),
     );
